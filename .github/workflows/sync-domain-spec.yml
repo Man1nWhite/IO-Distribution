@@ -1,0 +1,59 @@
+name: Sync domain spec
+
+# Только PR, затрагивающие доменную модель: Module1.bas или сам
+# tools/domain-spec.py. Задача — идемпотентно перегенерировать помеченные
+# блоки README из кода и закоммитить, если после --sync дерево изменилось.
+# Полный прогон всех проверок — в vba-lint.yml.
+
+on:
+  pull_request:
+    paths:
+      - '**/Module1.bas'
+      - 'tools/domain-spec.py'
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Sync domain spec with Module1.bas (идемпотентно, затем --check)
+        run: python3 tools/domain-spec.py --sync
+
+      - name: Verify
+        run: python3 tools/domain-spec.py --check
+
+      - name: Commit regenerated README blocks
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            if [ "${{ github.event.pull_request.head.repo.full_name }}" = "${{ github.repository }}" ]; then
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git add -A
+              git commit -m "chore(sync): sync domain spec with Module1.bas [skip ci]"
+              git push
+            else
+              echo '::error::Domain spec is out of sync with `Module1.bas`. Run `python tools/domain-spec.py --sync` locally and commit the changes.'
+              git --no-pager diff
+              exit 1
+            fi
+          else
+            echo "domain-spec: README уже синхронен — коммитить нечего"
+          fi

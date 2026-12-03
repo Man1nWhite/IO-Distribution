@@ -10,7 +10,6 @@ Private Const TYP_DO As Long = 2
 Private Const TYP_DIO32 As Long = 32
 Private Const TYP_DIO64 As Long = 64
 
-Private Const FAM_NONE As Long = 0
 Private Const FAM_TC As Long = 1
 Private Const FAM_AI As Long = 2
 Private Const FAM_DIO As Long = 3
@@ -26,27 +25,32 @@ Private Const FAM_AI_BAR As String = "51,52"
 Private Const FAM_DIO_REL As String = "34,35,36,37"
 Private Const FAM_DIO_BAR As String = "53,54,55"
 
-' ћультиплексоры аналоговых модулей: 47 Ч Hart-мультиплексор, 48 Ч конвертер
-' RS-485/Ethernet. —емейства у них нет: каналы берутс€ из того же общего пула
-' AI/AO, что у барьеров строки 52, а без модулей подключать их не к чему
-' (ошибка 38).
-Private Const ROWS_MUX As String = "47,48"
+' ћультиплексор аналоговых модулей: 47 Ч Hart-мультиплексор (TREI S240HC-0).
+' ѕараллельна€ съЄмка с AI/AO-сигналов: из каналов модулей 28-32 он не
+' занимает ни одного (0 каналов), но место на DIN-рейке занимает и едет в
+' том же шкафу, что и его модуль, при любом D13 Ч в ROWS_SEPARATE строки 47
+' нет. —в€зь с контроллером идЄт напр€мую за мультиплексором.
+Private Const ROWS_MUX As String = "47"
 
 
+' ќтдельный шкаф ЂSї (D13=YES): реле и барьеры. —троки 47 здесь Ќ≈“ Ч
+' Hart-мультиплексор при любом D13 остаЄтс€ в шкафу ЂMї со своим модулем.
 Private Const ROWS_SEPARATE As String = _
-    "34,35,36,37,47,48,49,50,51,52,53,54,55"
+    "34,35,36,37,49,50,51,52,53,54,55"
 
 Private Const RELAY_CH_DEFAULT As Long = 8
 Private Const BAR_CH_DEFAULT As Long = 1
-' ћультиплексор без каналов в Service Ч как Hart-мультиплексор на 8 каналов.
-Private Const MUX_CH_DEFAULT As Long = 8
 
 Private Const ADDR_EXI_DI As String = "V10"
+' INTENTIONAL: X10 is doubled because each DIO module requires both the DI signal
+' and an Error message signal. The doubling is a workbook input, not this module:
+' in Example.xlsm the D35 (KDI.8DC) quantity formula sums V10:X10 plus X10 again.
+' Do not fix the formula or the sigDI diagnostics sum here.
 Private Const ADDR_NAMUR_DI As String = "X10"
 Private Const ADDR_EXI_DO As String = "AA10"
 Private Const ADDR_FREQ_DI As String = "AC10"
 
-' —игналы AI/AO: они заданы только там, где есть мультиплексоры (строки 47-48).
+' —игналы AI/AO: они заданы только там, где есть мультиплексор (строка 47).
 Private Const ADDR_MUX_P10 As String = "P10"
 Private Const ADDR_MUX_Q10 As String = "Q10"
 Private Const ADDR_MUX_R10 As String = "R10"
@@ -145,7 +149,7 @@ Private mPlaced() As Boolean
 Private mGrpType() As Long
 Private mFam() As Long
 Private mIsBar() As Boolean
-Private mIsMux() As Boolean     ' мультиплексор строк 47-48
+Private mIsMux() As Boolean     ' мультиплексор строки 47 (0 каналов)
 Private mCh() As Long
 Private mBarType() As Long
 Private mBundle() As Long
@@ -280,6 +284,10 @@ Public Sub —оздать онфигуратор()
     End If
 
     ' ѕараметры шкафа. D18 Ч „»—Ћќ –≈≈  ¬  ј∆ƒќћ Ў ј‘”.
+    ' INTENTIONAL: B18/D18 are handled silently by design Ч text in B18 is
+    ' parsed without a warning (unlike D19) and a fractional D18 is truncated
+    ' by »звлечь„исло. This is documented behavior, not missing validation:
+    ' do not add warnings, highlights or error popups for these cells.
     gRailsTotal = »звлечь„исло(ws.Range("D18").Value2)
 
     v = ws.Range("B18").Value2
@@ -365,8 +373,11 @@ Public Sub —оздать онфигуратор()
             "ѕроверьте B18 и D19."
     End If
 
+    ' ѕараллельные массивы: defRows[t] и defLensFallback[t] Ч индексы строго
+    ' сверены: при удалении строки удал€ютс€ и еЄ ширина, иначе ширины
+    ' последующих строк съезжают и молча порт€т раскладку на DIN-рейке.
     defRows = Array(27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, _
-                    47, 48, 49, 50, 51, 52, 53, 54, 55)
+                    47, 49, 50, 51, 52, 53, 54, 55)
 
     ' —толбец D до расчЄта: текст Ч одно предупреждение на строку,
     ' количество больше MAX_QTY Ч ошибка 29 (до любых ReDim).
@@ -377,8 +388,8 @@ Public Sub —оздать онфигуратор()
     ѕроверитьячейку ол ws, 26
 
     defLensFallback = Array(35, 164, 164, 157, 157, 157, 157, _
-                            110, 110, 100, 100, 23, 67, 13, 23, _
-                            23, 13, 13, 13, 23)
+                            110, 110, 100, 100, 23, 13, 23, 23, _
+                            13, 13, 13, 23)
 
     ReDim defLens(LBound(defRows) To UBound(defRows))
 
@@ -472,15 +483,12 @@ Public Sub —оздать онфигуратор()
             ch = 0
             barT = TYP_NONE
 
+            '  аналы читаютс€ только дл€ реле и DIO-барьеров; аналоговые
+            ' модули получают Ємкость ниже. ћультиплексор (строка 47) Ч
+            ' параллельна€ съЄмка: 0 каналов, ch остаЄтс€ 0.
             If typ = TYP_DI Or typ = TYP_DO Then
                 ch =  аналы»зService( _
                     wsS, rawNm, RELAY_CH_DEFAULT, r, "реле")
-
-            ElseIf isMux Then
-                ' ћультиплексор занимает каналы того модул€, к которому
-                ' подключЄн, поэтому каналы Ч из Service!F по наименованию.
-                ch =  аналы»зService( _
-                    wsS, rawNm, MUX_CH_DEFAULT, r, "мультиплексор")
 
             ElseIf isBar And fam = FAM_DIO Then
                 ch =  аналы»зService( _
@@ -575,8 +583,8 @@ Public Sub —оздать онфигуратор()
     sigDO = „итать„исло(ws, ADDR_EXI_DO)
     –аспределитьќбщиеЅарьерыDIO sigDO
 
-    ' P10/Q10/R10/S10 бывают только там, где мультиплексоры есть: сигналы
-    ' заданы, а строк 47-48 нет Ч почти наверн€ка их забыли в листе Ђ1ї.
+    ' P10/Q10/R10/S10 бывают только там, где мультиплексор есть: сигналы
+    ' заданы, а строки 47 нет Ч почти наверн€ка еЄ забыли в листе Ђ1ї.
     sigMux = „итать„исло(ws, ADDR_MUX_P10) + _
              „итать„исло(ws, ADDR_MUX_Q10) + _
              „итать„исло(ws, ADDR_MUX_R10) + _
@@ -585,7 +593,7 @@ Public Sub —оздать онфигуратор()
     If sigMux > 0 And muxQty = 0 Then
         gWarn = gWarn & vbCrLf & _
             "  Х «аданы сигналы AI/AO (P10/Q10/R10/S10), " & _
-            "но мультиплексоры (строки 47, 48) не добавлены."
+            "но мультиплексор (строка 47) не добавлен."
     End If
 
     If sigDI > 0 Then
@@ -769,54 +777,68 @@ Public Sub —оздать онфигуратор()
     Next idx
 
     ' Ё“јѕ 2.2. јналоговые модули и их барьеры: 49-50 -> температурные входы,
-    ' 51 -> только входы AI, мультиплексоры 47-48 и строка 52 -> общий пул
-    ' AI/AO (он же Ч выходы AO температурных модулей). —начала то, что жЄстко
-    ' прив€зано к своим каналам, затем единственный общий пул; MUX идут ƒќ
-    ' строки 52 Ч они занимают каналы модул€ раньше еЄ барьеров.
+    ' 51 -> только входы AI, строка 52 -> общий пул AI/AO (он же Ч выходы AO
+    ' температурных модулей). —начала то, что жЄстко прив€зано к своим
+    ' каналам, затем единственный общий пул. ћультиплексор 47 Ч параллельна€
+    ' съЄмка с 0 каналов: прив€зываетс€ к модулю 28-32 и едет с ним в одном
+    ' шкафу при любом D13 (в ROWS_SEPARATE строки 47 нет).
+    '
+    ' ѕроходы 1, 2 и 4 сад€тс€ на каналы модулей; при D13=YES барьеры 49-55
+    ' уезжают в отдельный шкаф ЂSї, и садить их не на что Ч проходы не
+    ' выполн€ютс€. ѕроход 3 выполн€етс€ всегда: Hart-мультиплексор в шкаф ЂSї
+    ' не уезжает и остаЄтс€ в шкафу ЂMї со своим модулем.
     If Not gSeparateMode Then
+        –аспределитьјналоговыеЅарьеры FAM_TC, DIR_AI
+        –аспределитьјналоговыеЅарьеры FAM_AI, DIR_AI
+    End If
 
-        –аспределитьјналоговыеЅарьеры FAM_TC, DIR_AI, False
-        –аспределитьјналоговыеЅарьеры FAM_AI, DIR_AI, False
-        –аспределитьћультиплексоры
-        –аспределитьјналоговыеЅарьеры FAM_AI, DIR_AI_AO, False
+    –аспределитьћультиплексоры
 
-        ReDim items(1 To 32)
+    If Not gSeparateMode Then
+        –аспределитьјналоговыеЅарьеры FAM_AI, DIR_AI_AO
+    End If
 
-        For idx = 1 To total
-            If Not mPlaced(idx) And Not mSep(idx) And _
-               Not mIsBar(idx) Then
+    ' √руппы Ђмодуль + его элементыї размещаютс€ при любом D13: при D13=NO
+    ' это модуль со своими барьерами и мультиплексорами, при D13=YES Ч модуль
+    ' только с прив€занными мультиплексорами (барьеры 49-55 при D13=YES не
+    ' имеют владельца Ч проходы 1, 2 и 4 не выполн€лись). ћодуль без
+    ' элементов остаЄтс€ неразмещЄнным Ч его разместит Ё“јѕ 3 как одиночный.
+    ReDim items(1 To 32)
 
-                If mFam(idx) = FAM_TC Or _
-                   mFam(idx) = FAM_AI Then
+    For idx = 1 To total
+        If Not mPlaced(idx) And Not mSep(idx) And _
+           Not mIsBar(idx) Then
 
-                    n = 0
-                    ƒобавить¬—писок idx, items, n
+            If mFam(idx) = FAM_TC Or _
+               mFam(idx) = FAM_AI Then
 
-                    ' —обираем ¬—≈ элементы владельца: и его мультиплексоры
-                    ' (строки 47-48), и его барьеры Ч семейство барьера может
-                    ' отличатьс€ от семейства модул€, например AO у TC-модул€.
-                    ' ѕор€док на рейке задаЄт –азместитьјналоговую√руппу.
-                    For k = 1 To total
-                        If mAnalogOwner(k) = idx And _
-                           Not mPlaced(k) Then
+                n = 0
+                ƒобавить¬—писок idx, items, n
 
-                            ƒобавить¬—писок k, items, n
-                        End If
-                    Next k
+                ' —обираем ¬—≈ элементы владельца: и его мультиплексоры
+                ' (строка 47), и его барьеры Ч семейство барьера может
+                ' отличатьс€ от семейства модул€, например AO у TC-модул€.
+                ' ѕор€док на рейке задаЄт –азместитьјналоговую√руппу.
+                For k = 1 To total
+                    If mAnalogOwner(k) = idx And _
+                       Not mPlaced(k) Then
 
-                    If n > 1 Then
-                        If n > 2 Then
-                            —ортировать„астьѕоƒлине items, 2, n
-                        End If
+                        ƒобавить¬—писок k, items, n
+                    End If
+                Next k
 
-                        –азместитьјналоговую√руппу items, n, idx
+                If n > 1 Then
+                    If n > 2 Then
+                        —ортировать„астьѕоƒлине items, 2, n
                     End If
 
-                    ' ћодули без назначенных элементов уйдут на этап одиночных.
+                    –азместитьјналоговую√руппу items, n, idx
                 End If
+
+                ' ћодули без назначенных элементов уйдут на этап одиночных.
             End If
-        Next idx
-    End If
+        End If
+    Next idx
 
     ' Ё“јѕ 2.3. ќстаток реле: при D13=NO Ч ошибка 28,
     ' при D13=YES Ч размещение св€зок в отдельном шкафу S.
@@ -1538,7 +1560,7 @@ Private Sub –азместитьјналоговую√руппу( _
         blocks(j) = 1
     Next j
 
-    ' ‘изический пор€док на рейке: модуль -> его мультиплексоры (47-48) ->
+    ' ‘изический пор€док на рейке: модуль -> его мультиплексор (47) ->
     ' его барьеры. ”кладчику пор€док блоков безразличен, но CommitPlan
     ' ставит элементы на рейку именно в пор€дке items.
     ”пор€дочитьјналоговую√руппу items, n
@@ -2346,7 +2368,7 @@ Private Sub —ортировать„астьѕоƒлине( _
 End Sub
 
 ' ѕор€док элементов аналоговой группы на рейке физический: модуль, затем его
-' мультиплексоры (строки 47-48), затем барьеры. ”кладчик ставит элементы на
+' мультиплексор (строка 47), затем барьеры. ”кладчик ставит элементы на
 ' рейку в пор€дке items (CommitPlan), а пор€док блоков ему безразличен,
 ' поэтому перестановка ни на укладку, ни на еЄ стоимость не вли€ет.
 ' ѕерестановка устойчива€: сортировка барьеров по ширине сохран€етс€.
@@ -2593,8 +2615,8 @@ Private Function —емейство(ByVal r As Long) As Long
 End Function
 
 ' Ѕарьер садитс€ на каналы реле или аналогового модул€ по своему семейству.
-' —троки 47-48 (мультиплексоры) барьерами Ќ≈ €вл€ютс€: семейства у них нет,
-' а каналы они занимают в общем пуле AI/AO наравне со строкой 52.
+' —трока 47 (мультиплексор) барьером Ќ≈ €вл€етс€: семейства у неЄ нет, а
+' каналов она не занимает Ч параллельна€ съЄмка, 0 каналов из общего пула.
 Private Function ЁтоЅарьер(ByVal r As Long) As Boolean
     ЁтоЅарьер = ¬—писке(r, FAM_TC_BAR) Or _
                 ¬—писке(r, FAM_AI_BAR) Or _
@@ -2821,15 +2843,14 @@ Private Function ЌаправлениејналогЅарьера( _
 End Function
 
 ' Ќазначает свободные элементы модул€м с подход€щими каналами: аналоговые
-' барьеры семейства fam направлени€ dirType, а при muxMode Ч мультиплексоры
-' строк 47-48 (семейства у них нет, пул Ч тот же, что у барьеров строки 52).
+' барьеры семейства fam направлени€ dirType. ћультиплексор (строка 47) здесь
+' не участвует: это параллельна€ съЄмка с 0 каналов, еЄ размещает
+' –аспределитьћультиплексоры.
 '  ритерий: минимальна€ загрузка (used + ch) / cap после назначени€.
 ' ѕри равенстве Ч модуль с меньшим числом назначенных элементов, затем больший.
-' Ѕарьерам без подход€щих каналов Ч предупреждение (размест€тс€ отдельно),
-' мультиплексорам Ч ошибка 38: подключать их не к чему.
+' Ѕарьерам без подход€щих каналов Ч предупреждение (размест€тс€ отдельно).
 Private Sub –аспределитьјналоговыеЅарьеры( _
-    ByVal fam As Long, ByVal dirType As Long, _
-    ByVal muxMode As Boolean)
+    ByVal fam As Long, ByVal dirType As Long)
 
     Dim mods() As Long
     Dim bars() As Long
@@ -2868,11 +2889,7 @@ Private Sub –аспределитьјналоговыеЅарьеры( _
     ReDim usedA(1 To gTotalMods)
     ReDim cntA(1 To gTotalMods)
 
-    If muxMode Then
-        groupName = "ћультиплексоры"
-        itemsName = "мультиплексоров"
-
-    ElseIf dirType = DIR_AI_AO Then
+    If dirType = DIR_AI_AO Then
         groupName = "AI/AO"
         itemsName = "барьеров"
 
@@ -2885,34 +2902,19 @@ Private Sub –аспределитьјналоговыеЅарьеры( _
         itemsName = "барьеров"
     End If
 
-    If muxMode Then
-        '  андидаты Ч мультиплексоры: семейства у них нет, пул тот же,
-        ' что у барьеров строки 52.
-        For i = 1 To gTotalMods
-            If mIsMux(i) And Not mPlaced(i) And Not mSep(i) And _
-               mAnalogOwner(i) = 0 Then
+    For i = 1 To gTotalMods
+        If mIsBar(i) And Not mPlaced(i) And Not mSep(i) And _
+           mFam(i) = fam And mAnDir(i) = dirType And _
+           mAnalogOwner(i) = 0 Then
 
-                nBar = nBar + 1
-                bars(nBar) = i
-                totalNeed = totalNeed + mCh(i)
-            End If
-        Next i
-
-    Else
-        For i = 1 To gTotalMods
-            If mIsBar(i) And Not mPlaced(i) And Not mSep(i) And _
-               mFam(i) = fam And mAnDir(i) = dirType And _
-               mAnalogOwner(i) = 0 Then
-
-                nBar = nBar + 1
-                bars(nBar) = i
-                totalNeed = totalNeed + mCh(i)
-            End If
-        Next i
-    End If
+            nBar = nBar + 1
+            bars(nBar) = i
+            totalNeed = totalNeed + mCh(i)
+        End If
+    Next i
 
     ' ѕул модулей: аналоговые модули со свободными каналами нужного
-    ' направлени€ (мультиплексоры и барьеры строки 52 дел€т один пул).
+    ' направлени€ (барьеры строки 52 дел€т общий пул AI/AO).
     For i = 1 To gTotalMods
         If Not mPlaced(i) And Not mSep(i) And _
            Not mIsBar(i) And Not mIsMux(i) Then
@@ -2949,21 +2951,11 @@ Private Sub –аспределитьјналоговыеЅарьеры( _
     If nBar = 0 Then Exit Sub
 
     If nMod = 0 Then
-        If muxMode Then
-            ' ћультиплексор без модул€ бесполезен: сигналы AI/AO есть,
-            ' а подключать их не к чему Ч разместить отдельно нельз€.
-            Err.Raise vbObjectError + 38, , _
-                "ћультиплексоры присутствуют, но нет модулей AI/AO " & _
-                "с подход€щими каналами." & vbCrLf & _
-                "ƒобавьте модули строк 28-32 с каналами " & _
-                "или уберите строки 47-48."
-        Else
-            gWarn = gWarn & vbCrLf & _
-                "  Х " & groupName & _
-                ": у модулей нет подход€щих каналов. " & _
-                "Ѕарьеры (" & nBar & _
-                " шт.) будут размещены отдельно."
-        End If
+        gWarn = gWarn & vbCrLf & _
+            "  Х " & groupName & _
+            ": у модулей нет подход€щих каналов. " & _
+            "Ѕарьеры (" & nBar & _
+            " шт.) будут размещены отдельно."
 
         Exit Sub
     End If
@@ -2982,9 +2974,11 @@ Private Sub –аспределитьјналоговыеЅарьеры( _
             If mAnalogOwner(i) = mods(k) Then
 
                 If dirType = DIR_AI_AO Then
-                    ' ќбщий пул дел€т строка 51 (только входы AI),
-                    ' мультиплексоры 47-48 и барьеры строки 52.
-                    countOld = (mFam(i) = FAM_AI Or mIsMux(i))
+                    ' P0-1: в общем пуле oldAI считают только по проходу 2
+                    ' (строка 51, RTD>AI Ч входы AI). ћультиплексор (строка
+                    ' 47) Ч параллельна€ съЄмка, 0 каналов, в oldAI не входит.
+                    countOld = (mFam(i) = FAM_AI And _
+                                mAnDir(i) = DIR_AI)
                 Else
                     countOld = (mFam(i) = fam And _
                                 mAnDir(i) = dirType)
@@ -2997,9 +2991,12 @@ Private Sub –аспределитьјналоговыеЅарьеры( _
             End If
         Next i
 
+        ' oldAI tracks ONLY Pass 2 (row 51, RTD>AI) channels, which consume AI inputs exclusively.
+        ' Cap at mCapAI so an AI-only overflow does not eat into AO outputs
+        ' or double-report warnings. Row 47 (HART MUX) is a parallel tap
+        ' consuming 0 module channels and is intentionally excluded.
         If dirType = DIR_AI_AO Then
-            ' —вободный остаток дл€ строки 52 равен
-            ' Max(0, mCapAI - usedAI) + mCapAO.
+            ' —вободный остаток дл€ строки 52: Max(0, mCapAI - oldAI) + mCapAO.
             If oldAI > mCapAI(mods(k)) Then
                 oldAI = mCapAI(mods(k))
             End If
@@ -3102,12 +3099,81 @@ Private Sub –аспределитьјналоговыеЅарьеры( _
     End If
 End Sub
 
-' ћультиплексоры (строки 47-48) занимают каналы общего пула AI/AO Ч того
-' же, что барьеры строки 52, Ч по тому же критерию минимальной загрузки.
-' ѕроход идЄт ƒќ строки 52 (см. Ё“јѕ 2.2): сначала то, что жЄстко садитс€
-' на свои каналы, потом общий пул.
+' ѕроход 3 (Ё“јѕ 2.2): Hart-мультиплексор (строка 47) Ч параллельна€ съЄмка
+' с AI/AO-сигналов, из каналов модулей не занимает ни одного (0 каналов).
+'  аждый экземпл€р прив€зываетс€ к владельцу Ч аналоговому модулю 28-32 Ч
+' и размещаетс€ в том же шкафу: группой с владельцем (Ё“јѕ 2.2), а инвариант
+' Ђвладелец и элемент в одном шкафуї провер€ет ѕроверить–азмещение.
+' –аспределение детерминированное и сбалансированное: модулю с наименьшим
+' числом прив€занных мультиплексоров; при равенстве Ч с наименьшей суммарной
+' шириной прив€занных; затем Ч по пор€дку индексов, чтобы съЄмки не
+' набивались на один модуль/рейку. ћультиплексор без модулей 28-32 Ч не
+' ошибка: предупреждение и одиночное размещение (Ё“јѕ 3), данные не тер€ютс€.
 Private Sub –аспределитьћультиплексоры()
-    –аспределитьјналоговыеЅарьеры FAM_NONE, DIR_AI_AO, True
+    Dim i As Long
+    Dim k As Long
+    Dim best As Long
+    Dim nMod As Long
+    Dim mods() As Long
+    Dim muxCnt() As Long
+    Dim muxLen() As Double
+
+    If gTotalMods <= 0 Then Exit Sub
+
+    ReDim mods(1 To gTotalMods)
+    ReDim muxCnt(1 To gTotalMods)
+    ReDim muxLen(1 To gTotalMods)
+
+    ' ¬озможные владельцы Ч аналоговые модули строк 28-32 (TC/RTD и AI/AO):
+    ' не барьеры, не мультиплексоры, не размещЄнные и не отделЄнные.
+    For i = 1 To gTotalMods
+        If Not mPlaced(i) And Not mSep(i) And _
+           Not mIsBar(i) And Not mIsMux(i) Then
+
+            If mFam(i) = FAM_TC Or mFam(i) = FAM_AI Then
+                nMod = nMod + 1
+                mods(nMod) = i
+            End If
+        End If
+    Next i
+
+    For i = 1 To gTotalMods
+        If mIsMux(i) And Not mPlaced(i) And Not mSep(i) And _
+           mAnalogOwner(i) = 0 Then
+
+            If nMod = 0 Then
+                ' —ъЄмку подключать не к чему: предупреждаем один раз и
+                ' элемент не трогаем Ч Ё“јѕ 3 разместит его одиночно,
+                ' расчЄт не падает.
+                gWarn = gWarn & vbCrLf & _
+                    "  Х ћультиплексоры (строка 47): нет аналоговых модулей " & _
+                    "28-32, к которым можно прив€зать съЄмку. ƒобавьте модули " & _
+                    "строк 28-32; мультиплексоры размещены одиночными " & _
+                    "элементами."
+                Exit For
+            End If
+
+            ' Ќаименьшее число прив€занных; при равенстве Ч наименьша€
+            ' суммарна€ ширина прив€занных; затем Ч меньший индекс.
+            best = 1
+            For k = 2 To nMod
+                If muxCnt(k) < muxCnt(best) Then
+                    best = k
+                ElseIf muxCnt(k) = muxCnt(best) Then
+                    If muxLen(k) < muxLen(best) - PLAN_EPS Then
+                        best = k
+                    ElseIf Abs(muxLen(k) - muxLen(best)) <= PLAN_EPS And _
+                           mods(k) < mods(best) Then
+                        best = k
+                    End If
+                End If
+            Next k
+
+            mAnalogOwner(i) = mods(best)
+            muxCnt(best) = muxCnt(best) + 1
+            muxLen(best) = muxLen(best) + mLen(i)
+        End If
+    Next i
 End Sub
 
 Private Function Ќорм»м€Service(ByVal nm As String) As String

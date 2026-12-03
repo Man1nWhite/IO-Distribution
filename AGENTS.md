@@ -30,7 +30,10 @@
   код: `python3 tools/check-example.py --sync` кладёт в книгу `Module1.bas`
   без Excel (листы и значения не меняются, кэш компиляции сбрасывается).
 * Правило зеркал: меняешь `Module1.bas` — тем же коммитом обнови
-  `tools/*-spec.py` и `README.md`; иначе `tools/check-sync.py` упадёт. И
+  `tools/*-spec.py`, `tools/domain-spec.py` (SPEC-модель строк) и
+  `README.md`; иначе `tools/domain-spec.py` упадёт. Механические фрагменты
+  README («Запасные ширины», диапазон `defRows`) перегенерирует
+  `python3 tools/domain-spec.py --sync` — строго идемпотентен. И
   книгу: `python3 tools/check-example.py --sync`, иначе упадёт
   `tools/check-example.py` (`Module1` в `Example.xlsm` отстанет).
 
@@ -47,10 +50,10 @@
 | Задача | Файлы |
 |---|---|
 | Укладка: рейки, шкафы, планировщик | `Module1.bas` (`TryPlaceGroupInCab`, `TryPlanBlocks`, `SearchBlocks`, `TryPlacePartialSplit`) + `tools/plan-spec.py` + README «Алгоритм» |
-| Строки 47–48 (мультиплексоры), пул аналоговых каналов | `Module1.bas` (`ЭтоМультиплексор`, `РаспределитьАналоговыеБарьеры`, `РаспределитьМультиплексоры`, `УпорядочитьАналоговуюГруппу`) + README «Алгоритм» и таблицы ошибок/предупреждений; `tools/plan-spec.py` не трогать — планировщику важен только порядок элементов в `items` |
+| Строка 47 (мультиплексор, 0 каналов), пул аналоговых каналов | `Module1.bas` (`ЭтоМультиплексор`, `РаспределитьАналоговыеБарьеры`, `РаспределитьМультиплексоры`, `УпорядочитьАналоговуюГруппу`) + SPEC в `tools/domain-spec.py` + README «Алгоритм» и таблицы ошибок/предупреждений; `tools/plan-spec.py` не трогать — планировщику важен только порядок элементов в `items`. Строка 48 удалена — не возвращать |
 | Разбор чисел из текста | `ЧислоИзТекста`, `ИзвлечьЧисло`, `ТестРазбораЧисел` + `tools/parse-spec.py` + README «Разбор чисел» |
 | Новая ошибка / предупреждение | `Module1.bas` + таблицы «Ошибки» / «Предупреждения» в README |
-| Константы: `PLAN_*`, `MAX_*`, `defRows` | `Module1.bas` + зеркала + README — сверит `check-sync.py` |
+| Константы: `PLAN_*`, `MAX_*`, `defRows`; доменная модель строк | `Module1.bas` + зеркала + SPEC в `tools/domain-spec.py` + README — сверит `domain-spec.py` (`--check`; `--test` — симуляция проходов 1–4) |
 | Новый инструмент в `tools/` | сам инструмент + `STEPS` в `tools/check-all.py` + шаг CI + раздел «Проверки» README + вывод в UTF-8 последними строками |
 | CI, actions, хуки | `.github/workflows/vba-lint.yml`, `.githooks/pre-commit` |
 | Пример книги | `Example.xlsm` правится в Excel + «Значения примера» в README (сверит `check-example.py`); код `Module1` в книге обновляет `python3 tools/check-example.py --sync` |
