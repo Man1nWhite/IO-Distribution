@@ -1,0 +1,64 @@
+name: sync-domain-spec
+# Синхронизация производных артефактов доменной спецификации с Module1.bas
+# на PR: `tools/domain-spec.py --sync` (зеркала README + Module1 в
+# Example.xlsm) + `--check`. На PR из репозитория-источника изменения
+# коммитятся обратно в ветку PR; на fork PR — предупреждение и падение
+# (токена с contents:write у воронки нет, авто-коммит невозможен).
+on:
+  pull_request:
+    paths:
+      - "**/Module1.bas"
+      - "tools/domain-spec.py"
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: sync-domain-spec-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    name: sync domain spec from Module1.bas
+    runs-on: ubuntu-latest
+    steps:
+      # Для PR из этого же репозитория — ветка PR (для авто-коммита),
+      # для fork — merge-коммит PR (только проверить и сообщить).
+      - name: Checkout (same-repo PR)
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.head_ref }}
+      - name: Checkout (fork PR)
+        if: github.event.pull_request.head.repo.full_name != github.repository
+        uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Run domain spec sync + check
+        run: |
+          python3 tools/domain-spec.py --sync
+          python3 tools/domain-spec.py --check
+
+      - name: Fork PR — auto-commit impossible, explain
+        if: github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          echo "::warning::sync-domain-spec: fork PR — artifacts (README «Запасные ширины», Example.xlsm) were NOT committed."
+          echo "Run 'python3 tools/domain-spec.py --sync' locally, commit the result to the PR branch, and push."
+          exit 1
+
+      - name: Commit and push synced artifacts
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        run: |
+          if git diff --quiet; then
+            echo "Domain spec already in sync with Module1.bas."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore(sync): sync domain spec with Module1.bas [skip ci]"
+          git push

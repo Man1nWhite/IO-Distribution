@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # (скрипт, заголовок) — порядок как в CI.
 STEPS = [
     ("tools/vba-lint.py", "vba-lint: статика Module1.bas"),
+    ("tools/domain-spec.py", "domain-spec: доменная спецификация и симуляции"),
     ("tools/parse-spec.py", "parse-spec: разбор чисел из текста"),
     ("tools/plan-spec.py", "plan-spec: укладчик реек"),
     ("tools/check-readme-map.py", "check-readme-map: карта процедур в README"),

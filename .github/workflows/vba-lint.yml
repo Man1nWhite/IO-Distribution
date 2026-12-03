@@ -31,6 +31,8 @@ jobs:
           python-version: '3.12'
       - name: Static check of VBA modules (Module1.bas)
         run: python3 tools/vba-lint.py
+      - name: Domain spec, simulations and sync drift (domain-spec)
+        run: python3 tools/domain-spec.py
       - name: Number-from-text parsing spec (ЧислоИзТекста)
         run: python3 tools/parse-spec.py
       - name: Rail planner spec (TryPlanBlocks и компания)
