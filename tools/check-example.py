@@ -35,6 +35,12 @@ Service» проверяется. Если ячейка окажется нев�
 (t="shared"), текст по XML не восстановить — это говорится прямо, а не
 выдаётся за потерянную формулу.
 
+Удвоение `X10` в формуле `D35` (X10 входит в диапазон V10:X10 и ещё раз
+добавляется в SUM) — страж реестра X10_DOUBLING: его вторую половину
+(INTENTIONAL-комментарий в коде) сверяет tools/domain-spec.py. Строка 48
+вне defRows: если в B48:D48 остались данные книги, печатается напоминание
+об очистке — это не проверка, расчёт макрос уже не читает.
+
 Отдельно печатается, что лежит в `D21` «Шкафов» — формула или число:
 `ЗаписатьЧислоШкафов` заменяет формулу числом, и от `D21` считает `D45`.
 Ни значение, ни наличие формулы не сверяются: и то и другое меняется
@@ -317,7 +323,8 @@ def check_channels(data, svc):
 
     README обещает прогон примера без блока «ВНИМАНИЕ», а предупреждение
     даёт не только отсутствующая ширина, но и отсутствующие каналы:
-    КаналыИзService (реле, барьеры, мультиплексоры) требует целое > 0,
+    КаналыИзService (реле, барьеры) требует целое > 0; мультиплексор строки
+    47 каналов не читает (0 — параллельная съёмка, Service!F ему не нужен),
     КаналыПоКатегории (модули 28–32) — целое ≥ 0 в своей категории, и
     предупреждает, только если нет ни AI, ни AO. Проверка ширины этого не
     покрывала: книга могла разойтись с обещанием незаметно.
@@ -327,9 +334,11 @@ def check_channels(data, svc):
     справочнике это режимы модуля («0-10 В поддержан не…»), и макрос их
     молча игнорирует, поэтому перестановка строк Service меняет ёмкость.
     """
-    by_name = (bas_rows("FAM_DIO_REL") | bas_rows("ROWS_MUX")
-               | bas_rows("FAM_DIO_BAR") | bas_rows("FAM_TC_BAR")
-               | bas_rows("FAM_AI_BAR"))
+    by_name = (bas_rows("FAM_DIO_REL") | bas_rows("FAM_DIO_BAR")
+               | bas_rows("FAM_TC_BAR") | bas_rows("FAM_AI_BAR"))
+    # ROWS_MUX (строка 47) в by_name нет: параллельная съёмка читает 0
+    # каналов, Service!F мультиплексору не нужен — печатаем справочно.
+    mux_rows = bas_rows("ROWS_MUX")
     analog_mod = bas_rows("FAM_TC_MOD") | bas_rows("FAM_AI_MOD")
     cat_ai = norm_category("module AI")
     cat_ao = norm_category("module AO")
@@ -350,7 +359,8 @@ def check_channels(data, svc):
         return next(((r, ch) for r, ch in sorted(entries)
                      if ch is not None and ch >= minimum), (None, None))
 
-    for r in def_rows():
+    rows_def = def_rows()
+    for r in rows_def:
         if isinstance(data.get(COL_QTY + str(r)), XlError):
             continue
         qty = as_number(data.get(COL_QTY + str(r)))
@@ -391,6 +401,20 @@ def check_channels(data, svc):
                   "строка %d: %s — каналы из Service" % (r, name),
                   "нет целого положительного числа каналов — макрос возьмёт "
                   "запас с предупреждением")
+        elif r in mux_rows:
+            print("     строка %d: %s — параллельная съёмка, 0 каналов: "
+                  "Service!F мультиплексору не читаются" % (r, name))
+
+    # Напоминание (не проверка): строка 48 вне defRows, её данные в книге
+    # игнорируются. Очистка B48:D48 — ручной шаг пользователя (ручной
+    # чек-лист, пункт 6 README); до очистки печатаем, что в строке 48 лежит.
+    if 48 not in rows_def:
+        left = [c for c in ("B48", "C48", "D48")
+                if data.get(c) not in (None, "")]
+        if left:
+            print("     строка 48: в книге остались %s — вне defRows, "
+                  "игнорируются; очистите содержимое B48:D48 вручную "
+                  "(саму строку не удалять)" % ", ".join(left))
 
 
 def check_width_conflicts(rows):
@@ -1126,7 +1150,7 @@ def main(argv):
     check_channels(data, svc)
     print("-- Service: ширины без противоречий")
     check_width_conflicts(rows)
-    print("-- формулы листа «1»: D26 обещана README, D21 справочно")
+    print("-- формулы листа «1»: D26 обещана README, D35 — X10, D21 справочно")
     formulas = book.formulas(SHEET_DATA)
     f26 = formulas.get("D26")
     # D26 макрос не пишет (он пишет только ADDR_CAB_COUNT = D21), поэтому
@@ -1147,6 +1171,19 @@ def main(argv):
         check(not missing, "формула D26 считает по ROUNDUP, AE10 и Service",
               "в формуле нет: %s — %s" % (", ".join(missing), f26))
         print("     D26: %s" % f26)
+    # X10_DOUBLING: удвоение X10 живёт в двух местах — здесь, в формуле D35
+    # (X10 входит в диапазон V10:X10 и ещё раз добавляется в SUM), и в коде:
+    # INTENTIONAL-комментарий над ADDR_NAMUR_DI сверяет tools/domain-spec.py.
+    f35 = formulas.get("D35")
+    if f35 == SHARED_FORMULA:
+        print("     D35: общая формула (t=\"shared\") — удвоение X10 "
+              "сверить нечем")
+    elif f35:
+        n_x10 = len(re.findall(r"(?<![A-Z0-9])X10(?![0-9])", f35.upper()))
+        check(n_x10 == 2,
+              "X10_DOUBLING: в формуле D35 X10 учтён дважды",
+              "в формуле X10 %d раз(а) — %s" % (n_x10, f35))
+        print("     D35: %s" % f35)
     f21 = formulas.get("D21")
     if f21:
         print("     D21: формула %s — значение %s; макрос заменит её числом"

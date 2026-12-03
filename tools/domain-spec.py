@@ -16,8 +16,9 @@
         0 каналов, её нет в ROWS_SEPARATE (шкаф «S» не зависит от D13),
         привязка к модулю 28–32 детерминированная и сбалансированная, сирота
         — предупреждение, а не ошибка 38;
-      * P0-1 регрессионныйguard: в общем пуле oldAI считают только по проходу 2
-        (строка 51, FAM_AI+DIR_AI), с ограничением mCapAI, «Or mIsMux» нет;
+      * P0-1 регрессионный guard: в общем пуле oldAI считают только по проходу 2
+        (строка 51: барьеры mIsBar+FAM_AI+DIR_AI), с ограничением mCapAI,
+        «Or mIsMux» нет;
       * реестр намеренного поведения X10_DOUBLING и B18_D18_SILENT:
         комментарии INTENTIONAL в коде на месте (не «чинить»);
       * ошибка 38 снята: vbObjectError + 38 в коде нет;
@@ -34,9 +35,11 @@
         в pipe с cp1252, отложенный выпуск, .githooks/pre-commit, AGENTS.md.
 
   --sync  перегенерировать помеченные блоки README.md из Module1.bas
-        («Запасные ширины» и диапазон строк defRows). Строго идемпотентен:
-        второй прогон — нулевой дифф. Затем запускает --check и возвращает
-        его код. Для CI: .github/workflows/sync-domain-spec.yml.
+        («Запасные ширины» и диапазон строк defRows) и синхронизировать
+        книгу: вызывает tools/check-example.py --sync (в Example.xlsm
+        меняется только vbaProject.bin, листы и значения — нет). Строго
+        идемпотентен: второй прогон — нулевой дифф. Затем запускает --check
+        и возвращает его код. Для CI: .github/workflows/sync-domain-spec.yml.
 
   --test  симуляция проходов 1–4 на чистом Python (без Excel и README):
         золотой пример, P0-1 (смешанный модуль, потолок AI, исключение
@@ -327,7 +330,6 @@ def build_instances(d13, rows, service, fallback_widths):
                 cap_ao = ao or 0
             fam = FAM_TC if spec_row["family"] == "TC" else FAM_AI
         elif kind == "barrier":
-            is_bar = True
             ch = svc.get("ch")
             if not ch:
                 ch = BAR_CH_DEFAULT
@@ -335,11 +337,9 @@ def build_instances(d13, rows, service, fallback_widths):
                 an_dir = DIR_AI_AO if spec_row.get("direction") == "AI_AO" else DIR_AI
             fam = {"TC": FAM_TC, "AI": FAM_AI, "DIO": FAM_DIO}[spec_row["family"]]
         elif kind == "mux":
-            is_mux = True
             ch = 0                      # параллельная съёмка: 0 каналов
             fam = 0
         else:
-            is_bar = is_mux = False
             fam = 0
             ch = 0
 
@@ -481,9 +481,10 @@ def distribute_mux(insts, warns):
     if not muxes:
         return None
     if not mods:
-        warns.append("Мультиплексоры (строка 47): нет аналоговых модулей 28-32, "
-                     "к которым можно привязать съёмку. Добавьте модули строк "
-                     "28-32; мультиплексоры размещены одиночными элементами.")
+        warns.append("Мультиплексоры (строка 47, %d шт.): нет аналоговых "
+                     "модулей 28-32, к которым можно привязать съёмку. "
+                     "Добавьте модули строк 28-32; мультиплексоры размещены "
+                     "одиночными элементами." % len(muxes))
         return None                      # VBA: Exit For — без предупреждений на каждый
 
     cnt = {}
@@ -669,7 +670,7 @@ def check_model(text):
           bas_string_const("ROWS_MUX"), "47")
 
     want_sep = ",".join(str(r) for r in SPEC["rows_separate"])
-    check("ROWS_SEPARATE == SPEC: строки 47 и 48 Separates не входят",
+    check("ROWS_SEPARATE == SPEC: строки 47 и 48 не входят в ROWS_SEPARATE",
           bas_string_const("ROWS_SEPARATE"), want_sep)
 
     rows = bas_array("defRows")
@@ -698,9 +699,10 @@ def check_model(text):
     check("ошибка 38 снята: vbObjectError + 38 отсутствует",
           "vbObjectError + 38" in text, False)
 
-    pat_p0 = (r"countOld = \(mFam\(i\) = FAM_AI And _\r\n"
+    pat_p0 = (r"countOld = \(mIsBar\(i\) And mFam\(i\) = FAM_AI And _\r\n"
               r"\s+mAnDir\(i\) = DIR_AI\)")
-    check("P0-1: oldAI считает только проход 2 (строка 51: FAM_AI+DIR_AI)",
+    check("P0-1: oldAI считает только барьеры прохода 2 "
+          "(строка 51: mIsBar+FAM_AI+DIR_AI)",
           bool(re.search(pat_p0, text)), True)
     check("P0-1: в countOld нет «Or mIsMux» (мультиплексор исключён)",
           bool(re.search(r"countOld = [^\r\n]*Or mIsMux", text)), False)
@@ -1285,7 +1287,7 @@ def replace_block(text, begin, end, content):
 
 
 def cmd_sync(book):
-    """Идемпотентно перегенерировать помеченные блоки README, затем --check."""
+    """Идемпотентно: блоки README, книга (check-example --sync), затем --check."""
     rows = bas_array("defRows")
     lens = bas_array("defLensFallback")
     if rows is None or lens is None or len(rows) != len(lens):
@@ -1311,6 +1313,16 @@ def cmd_sync(book):
               "из Module1.bas")
     else:
         print("sync: README.md уже синхронен — изменений нет")
+
+    # Книга: тот же --sync, что и у check-example.py — Module1.bas в
+    # vbaProject.bin (листы и значения не меняются). Идемпотентен: если
+    # книга уже совпадает с Module1.bas, sync_book её не трогает.
+    sys.stdout.flush()          # порядок строк в pipe/CI-логах — как в консоли
+    ce = subprocess.run([sys.executable, str(TOOLS / "check-example.py"),
+                         "--sync", str(book)], cwd=str(ROOT))
+    if ce.returncode != 0:
+        print("FAIL sync: check-example.py --sync — код %d" % ce.returncode)
+        return ce.returncode
     return cmd_check(book)
 
 
@@ -1328,6 +1340,9 @@ SVC_TEST = {
     "ЛПА-310-100": {"ch": 1, "width": 13.0},
     "TREI S240HC-0": {"width": 112.0},
 }
+# Ключи — в нормализованном виде: build_instances ищет Service по norm_name
+# (регистр и пробелы не важны — зеркало НормИмяService).
+SVC_TEST = {norm_name(k): v for k, v in SVC_TEST.items()}
 
 
 def scen_rows(mod29=0, mod31=0, mod32=0, mux=0,
@@ -1417,7 +1432,7 @@ def t_pure_ao_overflow():
 def t_orphan_mux():
     """Сирота: D47=2 без модулей 28–32 → одно предупреждение, без падения."""
     insts, warns, res = _sim(False, scen_rows(mux=2))
-    assert len(warns) == 1 and "строка 47" in warns[0], warns
+    assert len(warns) == 1 and "строка 47, 2 шт." in warns[0], warns
     assert all(x.owner == 0 for x in insts if x.is_mux), insts
     assert res["pass4"] is None
 
@@ -1577,11 +1592,12 @@ def main(argv):
         description="Единая доменная спецификация: модель строк, зеркала "
                     "и обещания README (см. докстринг).")
     mode = ap.add_mutually_exclusive_group()
-    mode.add_argument("--check", action="store_true",
-                      help="проверить модель и зеркала (режим по умолчанию)")
+    mode.add_argument("--check", "--validate", action="store_true",
+                      help="проверить модель и зеркала (режим по умолчанию; "
+                           "--validate — псевдоним)")
     mode.add_argument("--sync", action="store_true",
                       help="идемпотентно синхронизировать помеченные блоки "
-                           "README с Module1.bas, затем --check")
+                           "README и книгу с Module1.bas, затем --check")
     mode.add_argument("--test", action="store_true",
                       help="симуляция проходов 1–4 на чистом Python")
     mode.add_argument("--dump-spec", action="store_true",

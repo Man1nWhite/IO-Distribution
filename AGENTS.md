@@ -32,10 +32,12 @@
 * Правило зеркал: меняешь `Module1.bas` — тем же коммитом обнови
   `tools/*-spec.py`, `tools/domain-spec.py` (SPEC-модель строк) и
   `README.md`; иначе `tools/domain-spec.py` упадёт. Механические фрагменты
-  README («Запасные ширины», диапазон `defRows`) перегенерирует
-  `python3 tools/domain-spec.py --sync` — строго идемпотентен. И
-  книгу: `python3 tools/check-example.py --sync`, иначе упадёт
-  `tools/check-example.py` (`Module1` в `Example.xlsm` отстанет).
+      README («Запасные ширины», диапазон `defRows`) перегенерирует
+      `python3 tools/domain-spec.py --sync` — строго идемпотентен; заодно
+      `--sync` обновляет книгу (вызывает `tools/check-example.py --sync`,
+      в `Example.xlsm` меняется только `vbaProject.bin`). Отдельно книгу
+      обновляет `python3 tools/check-example.py --sync` — иначе упадёт
+      `tools/check-example.py` (`Module1` в `Example.xlsm` отстанет).
 
 ## Перед push
 

@@ -2977,7 +2977,7 @@ Private Sub –аспределитьјналоговыеЅарьеры( _
                     ' P0-1: в общем пуле oldAI считают только по проходу 2
                     ' (строка 51, RTD>AI Ч входы AI). ћультиплексор (строка
                     ' 47) Ч параллельна€ съЄмка, 0 каналов, в oldAI не входит.
-                    countOld = (mFam(i) = FAM_AI And _
+                    countOld = (mIsBar(i) And mFam(i) = FAM_AI And _
                                 mAnDir(i) = DIR_AI)
                 Else
                     countOld = (mFam(i) = fam And _
@@ -3114,6 +3114,7 @@ Private Sub –аспределитьћультиплексоры()
     Dim k As Long
     Dim best As Long
     Dim nMod As Long
+    Dim nMux As Long
     Dim mods() As Long
     Dim muxCnt() As Long
     Dim muxLen() As Double
@@ -3137,6 +3138,15 @@ Private Sub –аспределитьћультиплексоры()
         End If
     Next i
 
+    ' ¬се съЄмки-сироты считаем заранее: текст предупреждени€ указывает
+    ' их число Ч Ё“јѕ 3 разместит их одиночно все.
+    For i = 1 To gTotalMods
+        If mIsMux(i) And Not mPlaced(i) And Not mSep(i) And _
+           mAnalogOwner(i) = 0 Then
+            nMux = nMux + 1
+        End If
+    Next i
+
     For i = 1 To gTotalMods
         If mIsMux(i) And Not mPlaced(i) And Not mSep(i) And _
            mAnalogOwner(i) = 0 Then
@@ -3146,10 +3156,10 @@ Private Sub –аспределитьћультиплексоры()
                 ' элемент не трогаем Ч Ё“јѕ 3 разместит его одиночно,
                 ' расчЄт не падает.
                 gWarn = gWarn & vbCrLf & _
-                    "  Х ћультиплексоры (строка 47): нет аналоговых модулей " & _
-                    "28-32, к которым можно прив€зать съЄмку. ƒобавьте модули " & _
-                    "строк 28-32; мультиплексоры размещены одиночными " & _
-                    "элементами."
+                    "  Х ћультиплексоры (строка 47, " & nMux & _
+                    " шт.): нет аналоговых модулей 28-32, к которым можно " & _
+                    "прив€зать съЄмку. ƒобавьте модули строк 28-32; " & _
+                    "мультиплексоры размещены одиночными элементами."
                 Exit For
             End If
 
