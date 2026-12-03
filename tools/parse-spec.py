@@ -14,7 +14,7 @@
 
 МЕНЯЕШЬ ПРАВИЛА В VBA — МЕНЯЙ ЭТОТ ФАЙЛ. Алгоритм переводится вручную, но
 векторы продублированы в VBA (`ТестРазбораЧисел`, запуск в Excel), и их
-совпадение сверяет check-sync.py: если зеркало разошлось с настоящим VBA,
+совпадение сверяет domain-spec.py: если зеркало разошлось с настоящим VBA,
 это покажет самопроверка в Excel.
 
 Ветку `IsNumeric` → `CDbl`, которой потребители VBA опережают разбор, зеркало
@@ -36,7 +36,7 @@ import sys
 MAX_LONG = 2147483647
 
 # PLAN_EPS модуля: допуск сравнения «прочитана ровно единица» в РезервДоля.
-# Дублируется здесь только для этой проверки; сверяет check-sync.py.
+# Дублируется здесь только для этой проверки; сверяет domain-spec.py.
 PLAN_EPS = 0.0001
 
 # Приближение IsNumeric для текста: только десятичная запись (знак, цифры,
@@ -202,7 +202,7 @@ def rezerv_dolya(v):
 
 
 # Векторы: (исходная запись в ячейке, ожидаемый Double из ЧислоИзТекста).
-# Копия VECTORS и WRAP — в ТестРазбораЧисел (Module1.bas); сверяет check-sync.py.
+# Копия VECTORS и WRAP — в ТестРазбораЧисел (Module1.bas); сверяет domain-spec.py.
 VECTORS = [
     ("2000", 2000.0),
     ("1 500", 1500.0),
@@ -340,7 +340,7 @@ if __name__ == '__main__':
     # Вывод всегда в UTF-8: на Windows в pipe/файл (Git Bash, «> log», CI)
     # Python иначе пишет в ANSI-кодировке (cp1251/cp1252) и падает на «↔»,
     # «−», «—», а в cp1252 и на кириллице (UnicodeEncodeError). Сверяет
-    # tools/check-sync.py запуском с PYTHONIOENCODING=cp1252.
+    # tools/domain-spec.py запуском с PYTHONIOENCODING=cp1252.
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")

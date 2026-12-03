@@ -5,8 +5,8 @@
 ## Чек-лист (правило зеркал)
 
 - [ ] Правки `Module1.bas` внесены в **Windows-1251 + CRLF** (импорт в VBE через `File → Import File…`, не через буфер из UTF-8-редактора)
-- [ ] Зеркала обновлены **тем же коммитом**: `tools/parse-spec.py` (разбор чисел), `tools/plan-spec.py` (укладчик), `README.md` (этапы, лимиты, таблицы, ошибки)
+- [ ] Зеркала обновлены **тем же коммитом**: `tools/parse-spec.py` (разбор чисел), `tools/plan-spec.py` (укладчик), SPEC в `tools/domain-spec.py` (модель строк), `README.md` (этапы, лимиты, таблицы, ошибки)
 - [ ] `python3 tools/check-all.py` локально (Windows: `py tools\check-all.py`): все шаги зелёные, 0 ошибок и предупреждений линтера
-- [ ] Если менялись `PLAN_*` / `MAX_LONG` / `defRows` / `defLensFallback` — сошлась сверка зеркал (`tools/check-sync.py`)
+- [ ] Если менялись `PLAN_*` / `MAX_LONG` / `defRows` / `defLensFallback` / строки — сошлась сверка зеркал (`tools/domain-spec.py`, механические блоки README: `--sync`)
 - [ ] Если появился новый инструмент в `tools/` — он добавлен в раздел «Проверки» README, в шаги CI и в `STEPS` из `tools/check-all.py` (в том же порядке), а его вывод переключён в UTF-8, как в остальных `tools/*.py`
 - [ ] Ручной прогон в Excel (если менялось поведение): «Готово! Шкафов задействовано: N», лист «1 расположение»

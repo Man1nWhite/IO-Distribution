@@ -9,7 +9,7 @@
     python3 tools/check-all.py --list   только перечислить шаги
 
 Шаги — STEPS ниже. Их совпадение с шагами CI (.github/workflows/vba-lint.yml,
-в том же порядке) сверяет tools/check-sync.py через `--list`: новый инструмент
+в том же порядке) сверяет tools/domain-spec.py через `--list`: новый инструмент
 обязан попасть и в CI, и сюда, иначе локальный прогон его молча пропустит.
 Каждый шаг запускается тем же интерпретатором, что и этот скрипт
 (sys.executable), поэтому `py`, `python` и venv работают одинаково.
@@ -31,9 +31,8 @@ STEPS = [
     ("tools/vba-lint.py", "vba-lint: статика Module1.bas"),
     ("tools/parse-spec.py", "parse-spec: разбор чисел из текста"),
     ("tools/plan-spec.py", "plan-spec: укладчик реек"),
-    ("tools/check-readme-map.py", "check-readme-map: карта процедур в README"),
     ("tools/check-example.py", "check-example: Example.xlsm против Module1.bas, README и Service"),
-    ("tools/check-sync.py", "check-sync: зеркала, константы и обещания README"),
+    ("tools/domain-spec.py", "domain-spec: доменная модель, зеркала и обещания README"),
 ]
 
 
@@ -43,7 +42,7 @@ def main(argv):
     if quiet:
         args = [a for a in args if a != "--quiet"]
     if args == ["--list"]:
-        # Формат как в `run:` шагов CI — его сверяет check-sync.py.
+        # Формат как в `run:` шагов CI — его сверяет domain-spec.py.
         for script, _title in STEPS:
             print("python3 " + script)
         return 0
@@ -87,7 +86,7 @@ if __name__ == "__main__":
     # Вывод всегда в UTF-8: на Windows в pipe/файл (Git Bash, «> log», CI)
     # Python иначе пишет в ANSI-кодировке (cp1251/cp1252) и падает на «↔»,
     # «−», «—», а в cp1252 и на кириллице (UnicodeEncodeError). Сверяет
-    # tools/check-sync.py запуском с PYTHONIOENCODING=cp1252.
+    # tools/domain-spec.py запуском с PYTHONIOENCODING=cp1252.
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
