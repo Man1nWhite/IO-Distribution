@@ -26,11 +26,14 @@ Private Const FAM_DIO_REL As String = "34,35,36,37"
 Private Const FAM_DIO_BAR As String = "53,54,55"
 
 ' ћультиплексор аналоговых модулей: 47 Ч Hart-мультиплексор (TREI S240HC-0).
-' ѕараллельна€ съЄмка с AI/AO-сигналов: из каналов модулей 28-32 он не
-' занимает ни одного (0 каналов), но место на DIN-рейке занимает и едет в
-' том же шкафу, что и его модуль, при любом D13 Ч в ROWS_SEPARATE строки 47
-' нет. —в€зь с контроллером идЄт напр€мую за мультиплексором.
+' ѕараллельна€ съЄмка с AI/AO-сигналов: 0 каналов; владелец только из
+' семейств AIO.1/AIO.3 (префикс ј– —400. в имени необ€зателен). MUX занимает
+' место на DIN-рейке и едет в том же шкафу, что и владелец, при любом D13 Ч
+' строки 47 нет в ROWS_SEPARATE. —в€зь с контроллером идЄт напр€мую за MUX.
 Private Const ROWS_MUX As String = "47"
+Private Const MUX_OWNER_MANUFACTURER_PREFIX As String = "ј– —400."
+Private Const MUX_OWNER_PREFIX_AIO1 As String = "AIO.1."
+Private Const MUX_OWNER_PREFIX_AIO3 As String = "AIO.3."
 
 
 ' ќтдельный шкаф ЂSї (D13=YES): реле и барьеры. —троки 47 здесь Ќ≈“ Ч
@@ -104,6 +107,10 @@ Private Const PLAN_EPS As Double = 0.0001
 ' TryPlaceGroupInCab (целые блоки, м€гкое дробление, отдельные элементы).
 Private Const PLAN_NODE_LIMIT As Long = 300000
 Private Const PLAN_SEARCH_BLOCK_LIMIT As Long = 120
+' “очные модели, которым нужен дополнительный rail-equivalent на зан€тую рейку.
+Private Const RAIL_CLASS_CLU22 As String = _
+    "|AIO.2.32/0.CLU22|AIO.2.32/2.CLU22|"
+Private Const CLU22_RAIL_PENALTY As Long = 1
 
 ' ѕредел Long: большее значение CLng не переживЄт (ошибка 6, Overflow).
 Private Const MAX_LONG As Double = 2147483647#
@@ -122,6 +129,7 @@ Private rUsed() As Double
 Private rPhys() As Double
 Private rCtrl() As Boolean
 Private rSwitch() As Boolean
+Private rClu22() As Boolean
 Private cabCtrl() As Long
 
 Private railCount As Long
@@ -150,6 +158,7 @@ Private mGrpType() As Long
 Private mFam() As Long
 Private mIsBar() As Boolean
 Private mIsMux() As Boolean     ' мультиплексор строки 47 (0 каналов)
+Private mIsClu22() As Boolean   ' AIO.2.32/0 и /2 с CLU22
 Private mCh() As Long
 Private mBarType() As Long
 Private mBundle() As Long
@@ -438,6 +447,7 @@ Public Sub —оздать онфигуратор()
     ReDim mFam(1 To allocN)
     ReDim mIsBar(1 To allocN)
     ReDim mIsMux(1 To allocN)
+    ReDim mIsClu22(1 To allocN)
     ReDim mCh(1 To allocN)
     ReDim mBarType(1 To allocN)
     ReDim mBundle(1 To allocN)
@@ -530,6 +540,7 @@ Public Sub —оздать онфигуратор()
                 mFam(idx) = fam
                 mIsBar(idx) = isBar
                 mIsMux(idx) = isMux
+                mIsClu22(idx) = ЁтоCLU22(nm)
                 mCh(idx) = ch
                 mBarType(idx) = barT
                 mCapAI(idx) = capAI
@@ -659,6 +670,19 @@ Public Sub —оздать онфигуратор()
 
     —формировать—в€зки
 
+    ' —начала назначаем аналоговые прив€зки: это нужно, чтобы модуль CLU22 и
+    ' его мультиплексоры/барьеры можно было уложить одной приоритетной группой.
+    If Not gSeparateMode Then
+        –аспределитьјналоговыеЅарьеры FAM_TC, DIR_AI
+        –аспределитьјналоговыеЅарьеры FAM_AI, DIR_AI
+    End If
+
+    –аспределитьћультиплексоры
+
+    If Not gSeparateMode Then
+        –аспределитьјналоговыеЅарьеры FAM_AI, DIR_AI_AO
+    End If
+
     ' Ё“јѕ 1. Ўкафы P410: ƒобавитьЎкаф резервирует место сверху ƒќ реле.
     ReDim rCab(1 To 64)
     ReDim rKind(1 To 64)
@@ -669,6 +693,7 @@ Public Sub —оздать онфигуратор()
     ReDim rPhys(1 To 64)
     ReDim rCtrl(1 To 64)
     ReDim rSwitch(1 To 64)
+    ReDim rClu22(1 To 64)
     ReDim cabCtrl(1 To 64)
 
     railCount = 0
@@ -698,6 +723,11 @@ Public Sub —оздать онфигуратор()
             End If
         Next c
     End If
+
+    ' Ё“јѕ 1.2. –еле KDI/KDO дл€ P410 уже размещены. Rail-budget CLU22
+    ' учитывает зан€тые ими рейки; обычные группы используют остаток только
+    ' после размещени€ всех CLU22.
+    –азместитьCLU22ћодули
 
     ' Ё“јѕ 2. —¬ќЅќƒЌџ≈ реле после P410 назначаютс€ модул€м DIO;
     ' последнему DIO разрешено получить меньше нормы каждого типа.
@@ -776,33 +806,12 @@ Public Sub —оздать онфигуратор()
         End If
     Next idx
 
-    ' Ё“јѕ 2.2. јналоговые модули и их барьеры: 49-50 -> температурные входы,
-    ' 51 -> только входы AI, строка 52 -> общий пул AI/AO (он же Ч выходы AO
-    ' температурных модулей). —начала то, что жЄстко прив€зано к своим
-    ' каналам, затем единственный общий пул. ћультиплексор 47 Ч параллельна€
-    ' съЄмка с 0 каналов: прив€зываетс€ к модулю 28-32 и едет с ним в одном
-    ' шкафу при любом D13 (в ROWS_SEPARATE строки 47 нет).
-    '
-    ' ѕроходы 1, 2 и 4 сад€тс€ на каналы модулей; при D13=YES барьеры 49-55
-    ' уезжают в отдельный шкаф ЂSї, и садить их не на что Ч проходы не
-    ' выполн€ютс€. ѕроход 3 выполн€етс€ всегда: Hart-мультиплексор в шкаф ЂSї
-    ' не уезжает и остаЄтс€ в шкафу ЂMї со своим модулем.
-    If Not gSeparateMode Then
-        –аспределитьјналоговыеЅарьеры FAM_TC, DIR_AI
-        –аспределитьјналоговыеЅарьеры FAM_AI, DIR_AI
-    End If
-
-    –аспределитьћультиплексоры
-
-    If Not gSeparateMode Then
-        –аспределитьјналоговыеЅарьеры FAM_AI, DIR_AI_AO
-    End If
-
-    ' √руппы Ђмодуль + его элементыї размещаютс€ при любом D13: при D13=NO
-    ' это модуль со своими барьерами и мультиплексорами, при D13=YES Ч модуль
-    ' только с прив€занными мультиплексорами (барьеры 49-55 при D13=YES не
-    ' имеют владельца Ч проходы 1, 2 и 4 не выполн€лись). ћодуль без
-    ' элементов остаЄтс€ неразмещЄнным Ч его разместит Ё“јѕ 3 как одиночный.
+    ' Ё“јѕ 2.2. јналоговые прив€зки рассчитаны до P410; CLU22 уже размещены
+    ' после резерва KDI/KDO дл€ P410 и до DIO. «десь остаютс€ прочие группы
+    ' Ђмодуль + его элементыї при любом D13: при D13=NO Ч со своими барьерами
+    ' и MUX; при D13=YES Ч с прив€занными MUX (барьеры 49-55 в шкафу ЂSї).
+    ' ѕри D13=YES у барьеров нет владельца (проходы 1, 2 и 4 не выполн€лись).
+    ' ћодуль без элементов остаЄтс€ неразмещЄнным Ч его разместит Ё“јѕ 3.
     ReDim items(1 To 32)
 
     For idx = 1 To total
@@ -1159,7 +1168,8 @@ Private Function –азместить—в€зкуЌа—вободной–ейке( _
 
             If curFree < 0 Then curFree = 0
 
-            If curFree + PLAN_EPS >= totalLen Then
+            If curFree + PLAN_EPS >= totalLen And _
+               ƒопустимЅюджет–еек(cabId, i, False) Then
                 If curFree > bestFree Then
                     bestRail = i
                     bestFree = curFree
@@ -1543,6 +1553,36 @@ Private Sub ќтметить—в€зки( _
     Next k
 End Sub
 
+Private Sub –азместитьCLU22ћодули()
+    Dim items() As Long
+    Dim n As Long
+    Dim i As Long
+    Dim j As Long
+
+    If gTotalMods <= 0 Then Exit Sub
+
+    ReDim items(1 To gTotalMods)
+
+    For i = 1 To gTotalMods
+        If mIsClu22(i) And Not mPlaced(i) And Not mSep(i) Then
+            n = 0
+            ƒобавить¬—писок i, items, n
+
+            For j = 1 To gTotalMods
+                If mAnalogOwner(j) = i And Not mPlaced(j) Then
+                    ƒобавить¬—писок j, items, n
+                End If
+            Next j
+
+            If n > 1 Then
+                –азместитьјналоговую√руппу items, n, i
+            Else
+                –азместитьќдиночный i
+            End If
+        End If
+    Next i
+End Sub
+
 Private Sub –азместитьјналоговую√руппу( _
     ByRef items() As Long, ByVal n As Long, _
     ByVal headIdx As Long)
@@ -1678,9 +1718,14 @@ Private Function TryPlanBlocks( _
     ByRef nodes As Long) As Boolean
 
     Dim blkLen() As Double
+    Dim blkClu22() As Boolean
     Dim railIds() As Long
     Dim freeCap() As Double
     Dim ord() As Long
+    Dim railActive() As Boolean
+    Dim railClu22() As Boolean
+    Dim trialActive() As Boolean
+    Dim trialClu22() As Boolean
 
     Dim nRails As Long
     Dim i As Long
@@ -1695,6 +1740,13 @@ Private Function TryPlanBlocks( _
     Dim maxFree As Double
     Dim waste As Double
     Dim bestWaste As Double
+    Dim activeRails As Long
+    Dim clu22Rails As Long
+    Dim activeAfter As Long
+    Dim clu22After As Long
+    Dim candidateActive As Long
+    Dim candidateClu22 As Long
+    Dim hasClu22 As Boolean
     Dim greedyOK As Boolean
 
     hitLimit = False
@@ -1707,8 +1759,13 @@ Private Function TryPlanBlocks( _
     If railCount <= 0 Then Exit Function
 
     ReDim blkLen(1 To nBlk)
+    ReDim blkClu22(1 To nBlk)
     ReDim railIds(1 To railCount)
     ReDim freeCap(1 To railCount)
+    ReDim railActive(1 To railCount)
+    ReDim railClu22(1 To railCount)
+    ReDim trialActive(1 To railCount)
+    ReDim trialClu22(1 To railCount)
     ReDim plan(1 To nBlk)
 
     For j = 1 To n
@@ -1732,6 +1789,7 @@ Private Function TryPlanBlocks( _
 
         blkLen(blk) = blkLen(blk) + mLen(items(j))
         totalLen = totalLen + mLen(items(j))
+        If mIsClu22(items(j)) Then blkClu22(blk) = True
     Next j
 
     For i = 1 To railCount
@@ -1741,6 +1799,11 @@ Private Function TryPlanBlocks( _
 
             freeCap(nRails) = rCap(i) - rUsed(i)
             If freeCap(nRails) < 0 Then freeCap(nRails) = 0
+
+            railActive(nRails) = (rUsed(i) > PLAN_EPS)
+            railClu22(nRails) = rClu22(i)
+            If railActive(nRails) Then activeRails = activeRails + 1
+            If railClu22(nRails) Then clu22Rails = clu22Rails + 1
 
             totalFree = totalFree + freeCap(nRails)
 
@@ -1753,16 +1816,33 @@ Private Function TryPlanBlocks( _
     If nRails = 0 Then Exit Function
     If totalLen > totalFree + PLAN_EPS Then Exit Function
 
-    ' ѕриоритет Ч вс€ группа на одной рейке.
+    For blk = 1 To nBlk
+        If blkClu22(blk) Then
+            hasClu22 = True
+            Exit For
+        End If
+    Next blk
+
+    ' ѕриоритет - вс€ группа на одной рейке, если хватает rail-budget.
     best = 0
     bestWaste = 1E+30
 
     For i = 1 To nRails
         waste = freeCap(i) - totalLen
+        activeAfter = activeRails
+        clu22After = clu22Rails
 
-        If waste >= -PLAN_EPS And waste < bestWaste Then
-            best = i
-            bestWaste = waste
+        If Not railActive(i) Then activeAfter = activeAfter + 1
+        If hasClu22 And Not railClu22(i) Then
+            clu22After = clu22After + 1
+        End If
+
+        If activeAfter + clu22After * CLU22_RAIL_PENALTY <= _
+           gRailsTotal Then
+            If waste >= -PLAN_EPS And waste < bestWaste Then
+                best = i
+                bestWaste = waste
+            End If
         End If
     Next i
 
@@ -1801,8 +1881,15 @@ Private Function TryPlanBlocks( _
         ord(k + 1) = tmp
     Next j
 
-    ' Ѕыстра€ попытка best-fit decreasing.
+    ' Ѕыстра€ попытка best-fit decreasing с учЄтом rail-budget.
     greedyOK = True
+    activeAfter = activeRails
+    clu22After = clu22Rails
+
+    For i = 1 To nRails
+        trialActive(i) = railActive(i)
+        trialClu22(i) = railClu22(i)
+    Next i
 
     For j = 1 To nBlk
         blk = ord(j)
@@ -1811,10 +1898,21 @@ Private Function TryPlanBlocks( _
 
         For i = 1 To nRails
             waste = freeCap(i) - blkLen(blk)
+            candidateActive = activeAfter
+            candidateClu22 = clu22After
+            If Not trialActive(i) Then
+                candidateActive = candidateActive + 1
+            End If
+            If blkClu22(blk) And Not trialClu22(i) Then
+                candidateClu22 = candidateClu22 + 1
+            End If
 
-            If waste >= -PLAN_EPS And waste < bestWaste Then
-                best = i
-                bestWaste = waste
+            If candidateActive + candidateClu22 * _
+               CLU22_RAIL_PENALTY <= gRailsTotal Then
+                If waste >= -PLAN_EPS And waste < bestWaste Then
+                    best = i
+                    bestWaste = waste
+                End If
             End If
         Next i
 
@@ -1825,6 +1923,14 @@ Private Function TryPlanBlocks( _
 
         plan(blk) = railIds(best)
         freeCap(best) = freeCap(best) - blkLen(blk)
+        If Not trialActive(best) Then
+            trialActive(best) = True
+            activeAfter = activeAfter + 1
+        End If
+        If blkClu22(blk) And Not trialClu22(best) Then
+            trialClu22(best) = True
+            clu22After = clu22After + 1
+        End If
     Next j
 
     If greedyOK Then
@@ -1832,7 +1938,6 @@ Private Function TryPlanBlocks( _
         Exit Function
     End If
 
-    ' ≈сли быстра€ попытка не нашла укладку Ч перебор комбинаций.
     If nBlk > PLAN_SEARCH_BLOCK_LIMIT Then
         hitLimit = True
         Exit Function
@@ -1841,6 +1946,8 @@ Private Function TryPlanBlocks( _
     For i = 1 To nRails
         freeCap(i) = rCap(railIds(i)) - rUsed(railIds(i))
         If freeCap(i) < 0 Then freeCap(i) = 0
+        railActive(i) = (rUsed(railIds(i)) > PLAN_EPS)
+        railClu22(i) = rClu22(railIds(i))
     Next i
 
     For blk = 1 To nBlk
@@ -1849,7 +1956,9 @@ Private Function TryPlanBlocks( _
 
     If SearchBlocks( _
         1, nBlk, ord, blkLen, railIds, nRails, _
-        freeCap, plan, nodes, hitLimit) Then
+        freeCap, blkClu22, railActive, railClu22, _
+        activeRails, clu22Rails, gRailsTotal, _
+        plan, nodes, hitLimit) Then
 
         TryPlanBlocks = True
     End If
@@ -1859,11 +1968,15 @@ Private Function SearchBlocks( _
     ByVal level As Long, ByVal nBlk As Long, _
     ByRef ord() As Long, ByRef blkLen() As Double, _
     ByRef railIds() As Long, ByVal nRails As Long, _
-    ByRef freeCap() As Double, ByRef plan() As Long, _
-    ByRef nodes As Long, _
-    ByRef hitLimit As Boolean) As Boolean
+    ByRef freeCap() As Double, ByRef blkClu22() As Boolean, _
+    ByRef railActive() As Boolean, ByRef railClu22() As Boolean, _
+    ByVal activeRails As Long, ByVal clu22Rails As Long, _
+    ByVal railBudget As Long, ByRef plan() As Long, _
+    ByRef nodes As Long, ByRef hitLimit As Boolean) As Boolean
 
     Dim seenFree() As Double
+    Dim seenActive() As Boolean
+    Dim seenClu22() As Boolean
     Dim seenCount As Long
     Dim duplicate As Boolean
 
@@ -1871,6 +1984,10 @@ Private Function SearchBlocks( _
     Dim i As Long
     Dim j As Long
     Dim startRail As Long
+    Dim activeAfter As Long
+    Dim clu22After As Long
+    Dim wasActive As Boolean
+    Dim wasClu22 As Boolean
 
     If hitLimit Then Exit Function
 
@@ -1888,13 +2005,16 @@ Private Function SearchBlocks( _
 
     blk = ord(level)
     ReDim seenFree(1 To nRails)
+    ReDim seenActive(1 To nRails)
+    ReDim seenClu22(1 To nRails)
 
-    ' Ѕлоки одинаковой ширины идут в ord подр€д: перестановки равноценны,
-    ' поэтому рейки перебираютс€ начина€ с рейки предыдущего такого блока.
+    ' –авные по длине и классу блоки симметричны: рейки обход€тс€
+    ' начина€ с рейки предыдущего такого блока.
     startRail = 1
 
     If level > 1 Then
-        If Abs(blkLen(blk) - blkLen(ord(level - 1))) <= PLAN_EPS Then
+        If Abs(blkLen(blk) - blkLen(ord(level - 1))) <= PLAN_EPS And _
+           blkClu22(blk) = blkClu22(ord(level - 1)) Then
             For i = 1 To nRails
                 If railIds(i) = plan(ord(level - 1)) Then
                     startRail = i
@@ -1906,35 +2026,57 @@ Private Function SearchBlocks( _
 
     For i = startRail To nRails
         If freeCap(i) + PLAN_EPS >= blkLen(blk) Then
-            duplicate = False
+            wasActive = railActive(i)
+            wasClu22 = railClu22(i)
+            activeAfter = activeRails
+            clu22After = clu22Rails
 
-            For j = 1 To seenCount
-                If Abs(freeCap(i) - seenFree(j)) <= PLAN_EPS Then
-                    duplicate = True
-                    Exit For
+            If Not wasActive Then activeAfter = activeAfter + 1
+            If blkClu22(blk) And Not wasClu22 Then
+                clu22After = clu22After + 1
+            End If
+
+            If activeAfter + clu22After * CLU22_RAIL_PENALTY <= _
+               railBudget Then
+                duplicate = False
+
+                For j = 1 To seenCount
+                    If Abs(freeCap(i) - seenFree(j)) <= PLAN_EPS And _
+                       railActive(i) = seenActive(j) And _
+                       railClu22(i) = seenClu22(j) Then
+                        duplicate = True
+                        Exit For
+                    End If
+                Next j
+
+                If Not duplicate Then
+                    seenCount = seenCount + 1
+                    seenFree(seenCount) = freeCap(i)
+                    seenActive(seenCount) = railActive(i)
+                    seenClu22(seenCount) = railClu22(i)
+
+                    freeCap(i) = freeCap(i) - blkLen(blk)
+                    railActive(i) = True
+                    If blkClu22(blk) Then railClu22(i) = True
+                    plan(blk) = railIds(i)
+
+                    If SearchBlocks( _
+                        level + 1, nBlk, ord, blkLen, _
+                        railIds, nRails, freeCap, blkClu22, _
+                        railActive, railClu22, activeAfter, clu22After, _
+                        railBudget, plan, nodes, hitLimit) Then
+
+                        SearchBlocks = True
+                        Exit Function
+                    End If
+
+                    plan(blk) = 0
+                    freeCap(i) = freeCap(i) + blkLen(blk)
+                    railActive(i) = wasActive
+                    railClu22(i) = wasClu22
+
+                    If hitLimit Then Exit Function
                 End If
-            Next j
-
-            If Not duplicate Then
-                seenCount = seenCount + 1
-                seenFree(seenCount) = freeCap(i)
-
-                freeCap(i) = freeCap(i) - blkLen(blk)
-                plan(blk) = railIds(i)
-
-                If SearchBlocks( _
-                    level + 1, nBlk, ord, blkLen, _
-                    railIds, nRails, freeCap, plan, _
-                    nodes, hitLimit) Then
-
-                    SearchBlocks = True
-                    Exit Function
-                End If
-
-                plan(blk) = 0
-                freeCap(i) = freeCap(i) + blkLen(blk)
-
-                If hitLimit Then Exit Function
             End If
         End If
     Next i
@@ -2113,6 +2255,9 @@ Private Sub ѕроверить–азмещение()
     Dim sumLen() As Double
     Dim cntRail() As Long
     Dim tol As Double
+    Dim c As Long
+    Dim activeRails As Long
+    Dim clu22Rails As Long
 
     For i = 1 To gTotalMods
         If Not mPlaced(i) Then
@@ -2193,6 +2338,27 @@ Private Sub ѕроверить–азмещение()
         End If
     Next b
 
+    ' »нвариант rail-budget: одна CLU22-рейка расходует два rail-equivalents.
+    For c = 1 To cabCount
+        activeRails = 0
+        clu22Rails = 0
+
+        For i = 1 To railCount
+            If rCab(i) = c Then
+                If rUsed(i) > PLAN_EPS Then
+                    activeRails = activeRails + 1
+                End If
+                If rClu22(i) Then clu22Rails = clu22Rails + 1
+            End If
+        Next i
+
+        If activeRails + clu22Rails * CLU22_RAIL_PENALTY > _
+           gRailsTotal Then
+            Err.Raise vbObjectError + 84, , _
+                "Ќарушен rail-budget CLU22 в шкафу " & c & "."
+        End If
+    Next c
+
     ' »нвариант рейки: суммарна€ ширина размещЄнных элементов не может
     ' превышать полезную длину рейки. —умма считаетс€ независимо по
     ' элементам, а не по накопленному учЄту, поэтому проверка ловит и
@@ -2234,11 +2400,11 @@ Private Sub –азместитьќдиночный(ByVal idx As Long)
     If mPlaced(idx) Then Exit Sub
 
     kind = IIf(mSep(idx), "S", "M")
-    ri = Ќайти–ейку(kind, mLen(idx))
+    ri = Ќайти–ейку(kind, mLen(idx), idx)
 
     If ri = 0 Then
         ƒобавитьЎкаф kind
-        ri = Ќайти–ейку(kind, mLen(idx))
+        ri = Ќайти–ейку(kind, mLen(idx), idx)
     End If
 
     If ri = 0 Then
@@ -2267,6 +2433,12 @@ Private Sub PlaceModule(ByVal idx As Long, ByVal ri As Long)
             "Ќе найдена рейка дл€ """ & mName(idx) & """."
     End If
 
+    If Not ƒопустимЅюджет–еек(rCab(ri), ri, mIsClu22(idx)) Then
+        Err.Raise vbObjectError + 83, , _
+            "ѕревышен лимит реек шкафа " & rCab(ri) & _
+            " с модул€ми CLU22."
+    End If
+
     If rUsed(ri) + mLen(idx) > rCap(ri) + PLAN_EPS Then
         Err.Raise vbObjectError + 73, , _
             "ѕереполнение рейки шкафа " & rCab(ri) & _
@@ -2280,6 +2452,7 @@ Private Sub PlaceModule(ByVal idx As Long, ByVal ri As Long)
     mRail(idx) = ri
     mPos(idx) = rUsed(ri)
     rUsed(ri) = rUsed(ri) + mLen(idx)
+    If mIsClu22(idx) Then rClu22(ri) = True
     mPlaced(idx) = True
 End Sub
 
@@ -2420,14 +2593,40 @@ Private Function —уммаƒлин( _
     Next j
 End Function
 
+Private Function ƒопустимЅюджет–еек( _
+    ByVal cabId As Long, ByVal ri As Long, _
+    ByVal addClu22 As Boolean) As Boolean
+
+    Dim i As Long
+    Dim activeRails As Long
+    Dim clu22Rails As Long
+
+    For i = 1 To railCount
+        If rCab(i) = cabId Then
+            If rUsed(i) > PLAN_EPS Then activeRails = activeRails + 1
+            If rClu22(i) Then clu22Rails = clu22Rails + 1
+        End If
+    Next i
+
+    If rUsed(ri) <= PLAN_EPS Then activeRails = activeRails + 1
+    If addClu22 And Not rClu22(ri) Then
+        clu22Rails = clu22Rails + 1
+    End If
+
+    ƒопустимЅюджет–еек = _
+        (activeRails + clu22Rails * CLU22_RAIL_PENALTY <= gRailsTotal)
+End Function
+
 Private Function Ќайти–ейку( _
-    ByVal kind As String, ByVal length As Double) As Long
+    ByVal kind As String, ByVal length As Double, _
+    ByVal idx As Long) As Long
 
     Dim i As Long
 
     For i = 1 To railCount
         If rKind(i) = kind Then
-            If rUsed(i) + length <= rCap(i) + PLAN_EPS Then
+            If rUsed(i) + length <= rCap(i) + PLAN_EPS And _
+               ƒопустимЅюджет–еек(rCab(i), i, mIsClu22(idx)) Then
                 Ќайти–ейку = i
                 Exit Function
             End If
@@ -2469,6 +2668,7 @@ Private Sub –асширитьћассивы–еек(ByVal need As Long)
     ReDim Preserve rPhys(1 To newSize)
     ReDim Preserve rCtrl(1 To newSize)
     ReDim Preserve rSwitch(1 To newSize)
+    ReDim Preserve rClu22(1 To newSize)
     ReDim Preserve cabCtrl(1 To newSize)
 End Sub
 
@@ -2511,6 +2711,7 @@ Private Sub ƒобавитьЎкаф(ByVal kind As String)
         rUsed(railCount) = 0
         rCtrl(railCount) = False
         rSwitch(railCount) = False
+        rClu22(railCount) = False
     Next kk
 
     For kk = 1 To backN
@@ -2526,6 +2727,7 @@ Private Sub ƒобавитьЎкаф(ByVal kind As String)
         rUsed(railCount) = 0
         rCtrl(railCount) = False
         rSwitch(railCount) = False
+        rClu22(railCount) = False
     Next kk
 
     If railCount - firstRail + 1 <> gRailsTotal Then
@@ -2655,6 +2857,14 @@ Private Function ќпределить“ип( _
                 """): не найдено 32/64; прин€то DIO64."
         End If
     End If
+End Function
+
+Private Function ЁтоCLU22(ByVal nm As String) As Boolean
+    Dim key As String
+
+    key = Ќорм»м€Service(nm)
+    ЁтоCLU22 = (InStr(1, RAIL_CLASS_CLU22, _
+                       "|" & key & "|", vbTextCompare) > 0)
 End Function
 
 Private Function Ќормализовать»м€(ByVal nm As String) As String
@@ -3101,14 +3311,14 @@ End Sub
 
 ' ѕроход 3 (Ё“јѕ 2.2): Hart-мультиплексор (строка 47) Ч параллельна€ съЄмка
 ' с AI/AO-сигналов, из каналов модулей не занимает ни одного (0 каналов).
-'  аждый экземпл€р прив€зываетс€ к владельцу Ч аналоговому модулю 28-32 Ч
-' и размещаетс€ в том же шкафу: группой с владельцем (Ё“јѕ 2.2), а инвариант
-' Ђвладелец и элемент в одном шкафуї провер€ет ѕроверить–азмещение.
+' ¬ладельцами могут быть только модули ј– —400.AIO.1 и ј– —400.AIO.3; они
+' размещаютс€ в том же шкафу, группой с владельцем на Ё“јѕ≈ 2.2.
+' »нвариант Ђвладелец и элемент в одном шкафуї провер€ет ѕроверить–азмещение.
 ' –аспределение детерминированное и сбалансированное: модулю с наименьшим
 ' числом прив€занных мультиплексоров; при равенстве Ч с наименьшей суммарной
 ' шириной прив€занных; затем Ч по пор€дку индексов, чтобы съЄмки не
-' набивались на один модуль/рейку. ћультиплексор без модулей 28-32 Ч не
-' ошибка: предупреждение и одиночное размещение (Ё“јѕ 3), данные не тер€ютс€.
+' набивались на один модуль/рейку. Ѕез модулей этих семейств Ч предупреждение
+' и одиночное размещение (Ё“јѕ 3), данные не тер€ютс€.
 Private Sub –аспределитьћультиплексоры()
     Dim i As Long
     Dim k As Long
@@ -3125,13 +3335,13 @@ Private Sub –аспределитьћультиплексоры()
     ReDim muxCnt(1 To gTotalMods)
     ReDim muxLen(1 To gTotalMods)
 
-    ' ¬озможные владельцы Ч аналоговые модули строк 28-32 (TC/RTD и AI/AO):
-    ' не барьеры, не мультиплексоры, не размещЄнные и не отделЄнные.
+    ' ¬озможные владельцы Ч только ј– —400.AIO.1 и ј– —400.AIO.3;
+    ' остальные семейства, включа€ AIO.2, не принимают съЄмку строки 47.
     For i = 1 To gTotalMods
         If Not mPlaced(i) And Not mSep(i) And _
            Not mIsBar(i) And Not mIsMux(i) Then
 
-            If mFam(i) = FAM_TC Or mFam(i) = FAM_AI Then
+            If Ётоƒопустимый¬ладелецћультиплексора(mName(i)) Then
                 nMod = nMod + 1
                 mods(nMod) = i
             End If
@@ -3157,8 +3367,9 @@ Private Sub –аспределитьћультиплексоры()
                 ' расчЄт не падает.
                 gWarn = gWarn & vbCrLf & _
                     "  Х ћультиплексоры (строка 47, " & nMux & _
-                    " шт.): нет аналоговых модулей 28-32, к которым можно " & _
-                    "прив€зать съЄмку. ƒобавьте модули строк 28-32; " & _
+                    " шт.): нет аналоговых модулей семейств AIO.1/AIO.3, " & _
+                    "к которым можно прив€зать съЄмку. " & _
+                    "ƒобавьте модуль одного из этих семейств; " & _
                     "мультиплексоры размещены одиночными элементами."
                 Exit For
             End If
@@ -3189,6 +3400,26 @@ End Sub
 Private Function Ќорм»м€Service(ByVal nm As String) As String
     Ќорм»м€Service = UCase$( _
         Trim$(Replace(nm, ChrW$(160), " ")))
+End Function
+
+' ѕринимает короткое им€ AIO.1/AIO.3 и полное с префиксом ј– —400.
+' “очка после номера семейства исключает ложное совпадение с AIO.10 и т.п.
+Private Function Ётоƒопустимый¬ладелецћультиплексора( _
+    ByVal nm As String) As Boolean
+
+    Dim key As String
+
+    key = Ќорм»м€Service(nm)
+    If Left$(key, Len(MUX_OWNER_MANUFACTURER_PREFIX)) = _
+       MUX_OWNER_MANUFACTURER_PREFIX Then
+        key = Mid$(key, Len(MUX_OWNER_MANUFACTURER_PREFIX) + 1)
+    End If
+
+    Ётоƒопустимый¬ладелецћультиплексора = _
+        (Left$(key, Len(MUX_OWNER_PREFIX_AIO1)) = _
+            MUX_OWNER_PREFIX_AIO1 Or _
+         Left$(key, Len(MUX_OWNER_PREFIX_AIO3)) = _
+            MUX_OWNER_PREFIX_AIO3)
 End Function
 
 Private Function Ўирина»зService( _
