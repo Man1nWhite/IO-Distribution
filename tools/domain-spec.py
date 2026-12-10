@@ -934,6 +934,16 @@ def check_procedure_map():
     print("     вне карты (служебные, допустимо): %d" % len(outside))
 
 
+def check_clearance_tag():
+    """Тег зазора CLU22: `CLEARANCE_TAG` в коде == «CLU22», README называет
+    тег и описывает правило «одна рейка на модуль + рейка под зазор»."""
+    tag = bas_string_const("CLEARANCE_TAG")
+    check("CLEARANCE_TAG (Module1.bas) = 'CLU22'", tag, "CLU22")
+    text = readme()
+    check("README называет CLEARANCE_TAG", "CLEARANCE_TAG" in text, True)
+    check("README описывает правило зазора CLU22", "зазор" in text, True)
+
+
 VBA_STR = r'(?:\"(?:[^\"]|\"\")*\"|ChrW\$?\(\d+\))'
 VBA_TEST_CALL = re.compile(
     r"(?m)^\s*(ТестЧисла|ТестЦелого|ТестКоличества)\s+(%s(?:\s*&\s*%s)*)\s*,"
@@ -1222,6 +1232,8 @@ def cmd_check(book):
     check_procedure_map()
     print("-- номера ошибок Module1.bas ↔ README")
     check_error_codes()
+    print("-- тег зазора CLU22 ↔ README")
+    check_clearance_tag()
     print("-- векторы разбора: ТестРазбораЧисел (VBA) ↔ tools/parse-spec.py")
     check_parse_vectors()
     print("-- состав проверок README ↔ CI ↔ tools/check-all.py")

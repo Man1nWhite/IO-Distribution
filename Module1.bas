@@ -85,6 +85,11 @@ Private Const SWITCH_RESERVE_ALL_RAILS As Boolean = True
 Private Const SWITCH_RESERVE_BACK_RAILS As Boolean = False
 Private Const SWITCH_RAILS As Long = 1
 
+' Модуль с этим тегом в имени (АРКС400.AIO.2.32/*.CLU22) требует зазора:
+' рейка, где он размещён впервые, занимает в шкафу одну рейку под зазор
+' (пустая, rCap = 0). См. ТребуетЗазора, НайтиРейкуЗазора.
+Private Const CLEARANCE_TAG As String = "CLU22"
+
 Private Const COL_NAME As String = "C"
 Private Const COL_QTY As String = "D"
 
@@ -122,6 +127,8 @@ Private rUsed() As Double
 Private rPhys() As Double
 Private rCtrl() As Boolean
 Private rSwitch() As Boolean
+Private rClear() As Boolean
+Private rClu() As Boolean
 Private cabCtrl() As Long
 
 Private railCount As Long
@@ -669,6 +676,8 @@ Public Sub СоздатьКонфигуратор()
     ReDim rPhys(1 To 64)
     ReDim rCtrl(1 To 64)
     ReDim rSwitch(1 To 64)
+    ReDim rClear(1 To 64)
+    ReDim rClu(1 To 64)
     ReDim cabCtrl(1 To 64)
 
     railCount = 0
@@ -1669,6 +1678,63 @@ Private Function TryPlaceGroupInCab( _
     End If
 End Function
 
+' Зазор CLU22: план блоков допустим, если на каждую рейку, где блок с
+' CLEARANCE_TAG садится впервые (не rClu), приходится своя рейка-зазор.
+' Обход блоков по возрастанию — как в CommitPlan: план проверяется тем же
+' порядком, что и фиксируется, поэтому кандидаты совпадают.
+Private Function ПланДопустимСЗазором( _
+    ByRef blkHasClr() As Boolean, ByRef plan() As Long, _
+    ByVal nBlk As Long) As Boolean
+
+    Dim inPlan() As Boolean
+    Dim taken() As Boolean
+    Dim willClr() As Boolean
+    Dim anyClr As Boolean
+    Dim blk As Long
+    Dim ri As Long
+    Dim t As Long
+
+    For blk = 1 To nBlk
+        If blkHasClr(blk) Then
+            anyClr = True
+            Exit For
+        End If
+    Next blk
+
+    If Not anyClr Then
+        ПланДопустимСЗазором = True
+        Exit Function
+    End If
+
+    ReDim inPlan(1 To railCount)
+    ReDim taken(1 To railCount)
+    ReDim willClr(1 To railCount)
+
+    For blk = 1 To nBlk
+        If plan(blk) >= 1 And plan(blk) <= railCount Then
+            inPlan(plan(blk)) = True
+        End If
+    Next blk
+
+    For blk = 1 To nBlk
+        If blkHasClr(blk) Then
+            ri = plan(blk)
+
+            If ri >= 1 And ri <= railCount Then
+                If Not rClu(ri) And Not willClr(ri) Then
+                    t = НайтиРейкуЗазора(ri, inPlan, taken)
+                    If t = 0 Then Exit Function
+
+                    taken(t) = True
+                    willClr(ri) = True
+                End If
+            End If
+        End If
+    Next blk
+
+    ПланДопустимСЗазором = True
+End Function
+
 Private Function TryPlanBlocks( _
     ByVal cabId As Long, ByVal kind As String, _
     ByRef items() As Long, ByRef blocks() As Long, _
@@ -1681,6 +1747,8 @@ Private Function TryPlanBlocks( _
     Dim railIds() As Long
     Dim freeCap() As Double
     Dim ord() As Long
+    Dim blkHasClr() As Boolean
+    Dim hasClr As Boolean
 
     Dim nRails As Long
     Dim i As Long
@@ -1710,6 +1778,9 @@ Private Function TryPlanBlocks( _
     ReDim railIds(1 To railCount)
     ReDim freeCap(1 To railCount)
     ReDim plan(1 To nBlk)
+    ReDim blkHasClr(1 To nBlk)
+
+    hasClr = False
 
     For j = 1 To n
         If items(j) < 1 Or items(j) > gTotalMods Then
@@ -1732,6 +1803,11 @@ Private Function TryPlanBlocks( _
 
         blkLen(blk) = blkLen(blk) + mLen(items(j))
         totalLen = totalLen + mLen(items(j))
+
+        If ТребуетЗазора(items(j)) Then
+            blkHasClr(blk) = True
+            hasClr = True
+        End If
     Next j
 
     For i = 1 To railCount
@@ -1771,8 +1847,11 @@ Private Function TryPlanBlocks( _
             plan(blk) = railIds(best)
         Next blk
 
-        TryPlanBlocks = True
-        Exit Function
+        ' План без находящейся рейки-зазора не годится — продолжаем.
+        If ПланДопустимСЗазором(blkHasClr, plan, nBlk) Then
+            TryPlanBlocks = True
+            Exit Function
+        End If
     End If
 
     For blk = 1 To nBlk
@@ -1828,8 +1907,11 @@ Private Function TryPlanBlocks( _
     Next j
 
     If greedyOK Then
-        TryPlanBlocks = True
-        Exit Function
+        ' Как и вся группа на одной рейке: без зазора план не годится.
+        If ПланДопустимСЗазором(blkHasClr, plan, nBlk) Then
+            TryPlanBlocks = True
+            Exit Function
+        End If
     End If
 
     ' Если быстрая попытка не нашла укладку — перебор комбинаций.
@@ -1849,7 +1931,7 @@ Private Function TryPlanBlocks( _
 
     If SearchBlocks( _
         1, nBlk, ord, blkLen, railIds, nRails, _
-        freeCap, plan, nodes, hitLimit) Then
+        freeCap, plan, nodes, hitLimit, hasClr, blkHasClr) Then
 
         TryPlanBlocks = True
     End If
@@ -1861,7 +1943,8 @@ Private Function SearchBlocks( _
     ByRef railIds() As Long, ByVal nRails As Long, _
     ByRef freeCap() As Double, ByRef plan() As Long, _
     ByRef nodes As Long, _
-    ByRef hitLimit As Boolean) As Boolean
+    ByRef hitLimit As Boolean, _
+    ByVal hasClr As Boolean, ByRef blkHasClr() As Boolean) As Boolean
 
     Dim seenFree() As Double
     Dim seenCount As Long
@@ -1882,7 +1965,13 @@ Private Function SearchBlocks( _
     End If
 
     If level > nBlk Then
-        SearchBlocks = True
+        ' Зазор CLU22 зависит от конкретных реек: план проверяется на
+        ' листе перебора; без CLU22 в группе — как раньше, сразу True.
+        If hasClr Then
+            SearchBlocks = ПланДопустимСЗазором(blkHasClr, plan, nBlk)
+        Else
+            SearchBlocks = True
+        End If
         Exit Function
     End If
 
@@ -1893,7 +1982,9 @@ Private Function SearchBlocks( _
     ' поэтому рейки перебираются начиная с рейки предыдущего такого блока.
     startRail = 1
 
-    If level > 1 Then
+    ' С CLU22 остатки реек не взаимозаменяемы (зазор зависит от рейки),
+    ' поэтому отсечение одинаковых блоков выключается.
+    If level > 1 And Not hasClr Then
         If Abs(blkLen(blk) - blkLen(ord(level - 1))) <= PLAN_EPS Then
             For i = 1 To nRails
                 If railIds(i) = plan(ord(level - 1)) Then
@@ -1908,16 +1999,22 @@ Private Function SearchBlocks( _
         If freeCap(i) + PLAN_EPS >= blkLen(blk) Then
             duplicate = False
 
-            For j = 1 To seenCount
-                If Abs(freeCap(i) - seenFree(j)) <= PLAN_EPS Then
-                    duplicate = True
-                    Exit For
-                End If
-            Next j
+            ' Равные остатки не означают равной пригодности под зазор:
+            ' при CLU22 дедупликация реек выключается.
+            If Not hasClr Then
+                For j = 1 To seenCount
+                    If Abs(freeCap(i) - seenFree(j)) <= PLAN_EPS Then
+                        duplicate = True
+                        Exit For
+                    End If
+                Next j
+            End If
 
             If Not duplicate Then
-                seenCount = seenCount + 1
-                seenFree(seenCount) = freeCap(i)
+                If Not hasClr Then
+                    seenCount = seenCount + 1
+                    seenFree(seenCount) = freeCap(i)
+                End If
 
                 freeCap(i) = freeCap(i) - blkLen(blk)
                 plan(blk) = railIds(i)
@@ -1925,7 +2022,7 @@ Private Function SearchBlocks( _
                 If SearchBlocks( _
                     level + 1, nBlk, ord, blkLen, _
                     railIds, nRails, freeCap, plan, _
-                    nodes, hitLimit) Then
+                    nodes, hitLimit, hasClr, blkHasClr) Then
 
                     SearchBlocks = True
                     Exit Function
@@ -2078,8 +2175,14 @@ Private Sub CommitPlan( _
     ByRef railsUsed As Long)
 
     Dim seenRails() As Boolean
+    Dim blkHasClr() As Boolean
+    Dim inPlan() As Boolean
+    Dim taken() As Boolean
     Dim j As Long
     Dim ri As Long
+    Dim nBlk As Long
+    Dim blk As Long
+    Dim t As Long
 
     ReDim seenRails(1 To railCount)
     railsUsed = 0
@@ -2099,6 +2202,49 @@ Private Sub CommitPlan( _
             railsUsed = railsUsed + 1
         End If
     Next j
+
+    ' Зазоры CLU22: обход блоков по возрастанию — как в проверке плана
+    ' (ПланДопустимСЗазором), поэтому рейки-зазоры совпадают с проверкой.
+    nBlk = 0
+
+    For j = 1 To n
+        If blocks(j) > nBlk Then nBlk = blocks(j)
+    Next j
+
+    If nBlk = 0 Then Exit Sub
+
+    ReDim blkHasClr(1 To nBlk)
+    ReDim inPlan(1 To railCount)
+    ReDim taken(1 To railCount)
+
+    For j = 1 To n
+        If ТребуетЗазора(items(j)) Then blkHasClr(blocks(j)) = True
+    Next j
+
+    For blk = 1 To nBlk
+        If plan(blk) >= 1 And plan(blk) <= railCount Then
+            inPlan(plan(blk)) = True
+        End If
+    Next blk
+
+    For blk = 1 To nBlk
+        If blkHasClr(blk) Then
+            ri = plan(blk)
+
+            If ri >= 1 And ri <= railCount Then
+                If Not rClu(ri) Then
+                    rClu(ri) = True
+                    t = НайтиРейкуЗазора(ri, inPlan, taken)
+
+                    If t > 0 Then
+                        taken(t) = True
+                        rClear(t) = True
+                        rCap(t) = 0
+                    End If
+                End If
+            End If
+        End If
+    Next blk
 End Sub
 
 '=============================================================================
@@ -2113,6 +2259,9 @@ Private Sub ПроверитьРазмещение()
     Dim sumLen() As Double
     Dim cntRail() As Long
     Dim tol As Double
+    Dim c As Long
+    Dim nClu As Long
+    Dim nClr As Long
 
     For i = 1 To gTotalMods
         If Not mPlaced(i) Then
@@ -2225,20 +2374,43 @@ Private Sub ПроверитьРазмещение()
             End If
         Next i
     End If
+
+    ' Зазор CLU22: в каждом шкафу число CLU22-реек равно числу реек-зазоров
+    ' (зазор назначается атомарно с первой посадкой CLU22 — см. CommitPlan).
+    For c = 1 To cabCount
+        nClu = 0
+        nClr = 0
+
+        For i = 1 To railCount
+            If rCab(i) = c Then
+                If rClu(i) Then nClu = nClu + 1
+                If rClear(i) Then nClr = nClr + 1
+            End If
+        Next i
+
+        If nClu <> nClr Then
+            Err.Raise vbObjectError + 79, , _
+                "Зазор CLU22: в шкафу " & c & " CLU22-реек: " & nClu & _
+                ", реек-зазоров: " & nClr & "."
+        End If
+    Next c
 End Sub
 
 Private Sub РазместитьОдиночный(ByVal idx As Long)
     Dim kind As String
     Dim ri As Long
+    Dim inPlan() As Boolean
+    Dim taken() As Boolean
+    Dim t As Long
 
     If mPlaced(idx) Then Exit Sub
 
     kind = IIf(mSep(idx), "S", "M")
-    ri = НайтиРейку(kind, mLen(idx))
+    ri = НайтиРейку(kind, mLen(idx), idx)
 
     If ri = 0 Then
         ДобавитьШкаф kind
-        ri = НайтиРейку(kind, mLen(idx))
+        ri = НайтиРейку(kind, mLen(idx), idx)
     End If
 
     If ri = 0 Then
@@ -2248,6 +2420,21 @@ Private Sub РазместитьОдиночный(ByVal idx As Long)
     End If
 
     PlaceModule idx, ri
+
+    ' Зазор CLU22: рейка найдена с учётом зазора — назначаем его так же,
+    ' как в CommitPlan (несовпадение поймает инвариант 79).
+    If ТребуетЗазора(idx) And Not rClu(ri) Then
+        rClu(ri) = True
+        ReDim inPlan(1 To railCount)
+        ReDim taken(1 To railCount)
+        t = НайтиРейкуЗазора(ri, inPlan, taken)
+
+        If t > 0 Then
+            taken(t) = True
+            rClear(t) = True
+            rCap(t) = 0
+        End If
+    End If
 End Sub
 
 Private Sub PlaceModule(ByVal idx As Long, ByVal ri As Long)
@@ -2420,16 +2607,88 @@ Private Function СуммаДлин( _
     Next j
 End Function
 
+Private Function ТребуетЗазора(ByVal idx As Long) As Boolean
+    If idx < 1 Or idx > gTotalMods Then Exit Function
+
+    ТребуетЗазора = _
+        InStr(1, mName(idx), CLEARANCE_TAG, vbTextCompare) > 0
+End Function
+
+' Рейка-зазор для рейки ri в её шкафу: пустая, не занятая планом (inPlan),
+' не зональная (rCtrl/rSwitch), не CLU22-рейка, ещё не назначенная (taken).
+' Предпочтение: сосед сверху, сосед снизу, остальные рейки той же стороны,
+' затем противоположной; при равном предпочтении — меньший индекс.
+Private Function НайтиРейкуЗазора( _
+    ByVal ri As Long, ByRef inPlan() As Boolean, _
+    ByRef taken() As Boolean) As Long
+
+    Dim cab As Long
+    Dim side As String
+    Dim sidx As Long
+    Dim pref As Long
+    Dim bestPref As Long
+    Dim best As Long
+    Dim t As Long
+
+    cab = rCab(ri)
+    side = rSide(ri)
+    sidx = rSideIdx(ri)
+    best = 0
+    bestPref = 5
+
+    For t = 1 To railCount
+        If rCab(t) = cab And t <> ri Then
+            If rUsed(t) <= PLAN_EPS And Not rClear(t) And _
+               Not rClu(t) And Not rCtrl(t) And Not rSwitch(t) And _
+               Not inPlan(t) And Not taken(t) Then
+
+                If rSide(t) <> side Then
+                    pref = 4
+                ElseIf rSideIdx(t) = sidx - 1 Then
+                    pref = 1
+                ElseIf rSideIdx(t) = sidx + 1 Then
+                    pref = 2
+                Else
+                    pref = 3
+                End If
+
+                If pref < bestPref Then
+                    best = t
+                    bestPref = pref
+                End If
+            End If
+        End If
+    Next t
+
+    НайтиРейкуЗазора = best
+End Function
+
+' Рейка для одиночного элемента: первая подходящая по kind и длине. Модулю
+' с зазором CLU22 нужна своя рейка-зазор, если на рейке ещё нет CLU22 —
+' иначе зазор уже оплачен и не ищется.
 Private Function НайтиРейку( _
-    ByVal kind As String, ByVal length As Double) As Long
+    ByVal kind As String, ByVal length As Double, _
+    ByVal idx As Long) As Long
 
     Dim i As Long
+    Dim inPlan() As Boolean
+    Dim taken() As Boolean
+
+    ReDim inPlan(1 To railCount)
+    ReDim taken(1 To railCount)
 
     For i = 1 To railCount
         If rKind(i) = kind Then
             If rUsed(i) + length <= rCap(i) + PLAN_EPS Then
-                НайтиРейку = i
-                Exit Function
+                If Not ТребуетЗазора(idx) Or rClu(i) Then
+                    НайтиРейку = i
+                    Exit Function
+                End If
+
+                If НайтиРейкуЗазора(i, inPlan, taken) <> 0 Then
+                    НайтиРейку = i
+                    Exit Function
+                End If
             End If
         End If
     Next i
@@ -2469,6 +2728,8 @@ Private Sub РасширитьМассивыРеек(ByVal need As Long)
     ReDim Preserve rPhys(1 To newSize)
     ReDim Preserve rCtrl(1 To newSize)
     ReDim Preserve rSwitch(1 To newSize)
+    ReDim Preserve rClear(1 To newSize)
+    ReDim Preserve rClu(1 To newSize)
     ReDim Preserve cabCtrl(1 To newSize)
 End Sub
 
@@ -2511,6 +2772,8 @@ Private Sub ДобавитьШкаф(ByVal kind As String)
         rUsed(railCount) = 0
         rCtrl(railCount) = False
         rSwitch(railCount) = False
+        rClear(railCount) = False
+        rClu(railCount) = False
     Next kk
 
     For kk = 1 To backN
@@ -2526,6 +2789,8 @@ Private Sub ДобавитьШкаф(ByVal kind As String)
         rUsed(railCount) = 0
         rCtrl(railCount) = False
         rSwitch(railCount) = False
+        rClear(railCount) = False
+        rClu(railCount) = False
     Next kk
 
     If railCount - firstRail + 1 <> gRailsTotal Then
@@ -3842,6 +4107,7 @@ Private Sub НарисоватьРасположение( _
     Dim yOff As Double
     Dim legX As Double
     Dim legY As Double
+    Dim clearCnt As Long
 
     Dim kindC As String
     Dim txtCol As Long
@@ -3981,7 +4247,19 @@ Private Sub НарисоватьРасположение( _
             End If
         End If
 
-        If rCtrl(rr) Then
+        If rClear(rr) Then
+            ' Вся рейка — зазор CLU22: модулей нет, ёмкость 0.
+            ДобРект wl, railX(rr), TOPY, _
+                RAILW, hPx, _
+                RGB(255, 235, 217), _
+                RGB(190, 120, 40), 0.75
+
+            ДобТекст wl, railX(rr), TOPY, _
+                RAILW, hPx, "зазор CLU22", _
+                7, True, RGB(140, 80, 0), _
+                msoAlignCenter
+
+        ElseIf rCtrl(rr) Then
             ДобРект wl, railX(rr), TOPY, _
                 RAILW, CTRL_BLOCK_PX, _
                 RGB(46, 125, 50), _
@@ -4103,6 +4381,25 @@ Private Sub НарисоватьРасположение( _
             600, 18, "Коммутаторы и БП", _
             8.5, True, RGB(15, 70, 130), _
             msoAlignLeft
+    End If
+
+    clearCnt = 0
+
+    For i = 1 To railCount
+        If rClear(i) Then clearCnt = clearCnt + 1
+    Next i
+
+    If clearCnt > 0 Then
+        ДобРект wl, legX, legY, 16, 14, _
+            RGB(255, 235, 217), _
+            RGB(190, 120, 40), 0.5
+
+        ДобТекст wl, legX + 22, legY - 2, _
+            600, 18, "Зазор CLU22 (рейка не используется)", _
+            8.5, True, RGB(140, 80, 0), _
+            msoAlignLeft
+
+        legY = legY + 22
     End If
 
     usedCnt = 0
