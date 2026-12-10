@@ -27,12 +27,13 @@ Private Const FAM_DIO_BAR As String = "53,54,55"
 
 ' ћультиплексор аналоговых модулей: 47 Ч Hart-мультиплексор (TREI S240HC-0).
 ' ѕараллельна€ съЄмка с AI/AO-сигналов: 0 каналов; владелец только из
-' семейств ј– —400.AIO.1 и ј– —400.AIO.3. ћесто на DIN-рейке занимает и едет
-' в том же шкафу, что и его модуль, при любом D13 Ч в ROWS_SEPARATE строки 47
-' нет. —в€зь с контроллером идЄт напр€мую за мультиплексором.
+' семейств AIO.1/AIO.3 (префикс ј– —400. в имени необ€зателен). MUX занимает
+' место на DIN-рейке и едет в том же шкафу, что и владелец, при любом D13 Ч
+' строки 47 нет в ROWS_SEPARATE. —в€зь с контроллером идЄт напр€мую за MUX.
 Private Const ROWS_MUX As String = "47"
-Private Const MUX_OWNER_PREFIX_AIO1 As String = "ј– —400.AIO.1."
-Private Const MUX_OWNER_PREFIX_AIO3 As String = "ј– —400.AIO.3."
+Private Const MUX_OWNER_MANUFACTURER_PREFIX As String = "ј– —400."
+Private Const MUX_OWNER_PREFIX_AIO1 As String = "AIO.1."
+Private Const MUX_OWNER_PREFIX_AIO3 As String = "AIO.3."
 
 
 ' ќтдельный шкаф ЂSї (D13=YES): реле и барьеры. —троки 47 здесь Ќ≈“ Ч
@@ -3366,8 +3367,8 @@ Private Sub –аспределитьћультиплексоры()
                 ' расчЄт не падает.
                 gWarn = gWarn & vbCrLf & _
                     "  Х ћультиплексоры (строка 47, " & nMux & _
-                    " шт.): нет аналоговых модулей ј– —400.AIO.1/" & _
-                    "ј– —400.AIO.3, к которым можно прив€зать съЄмку. " & _
+                    " шт.): нет аналоговых модулей семейств AIO.1/AIO.3, " & _
+                    "к которым можно прив€зать съЄмку. " & _
                     "ƒобавьте модуль одного из этих семейств; " & _
                     "мультиплексоры размещены одиночными элементами."
                 Exit For
@@ -3401,6 +3402,7 @@ Private Function Ќорм»м€Service(ByVal nm As String) As String
         Trim$(Replace(nm, ChrW$(160), " ")))
 End Function
 
+' ѕринимает короткое им€ AIO.1/AIO.3 и полное с префиксом ј– —400.
 ' “очка после номера семейства исключает ложное совпадение с AIO.10 и т.п.
 Private Function Ётоƒопустимый¬ладелецћультиплексора( _
     ByVal nm As String) As Boolean
@@ -3408,6 +3410,10 @@ Private Function Ётоƒопустимый¬ладелецћультиплексора( _
     Dim key As String
 
     key = Ќорм»м€Service(nm)
+    If Left$(key, Len(MUX_OWNER_MANUFACTURER_PREFIX)) = _
+       MUX_OWNER_MANUFACTURER_PREFIX Then
+        key = Mid$(key, Len(MUX_OWNER_MANUFACTURER_PREFIX) + 1)
+    End If
 
     Ётоƒопустимый¬ладелецћультиплексора = _
         (Left$(key, Len(MUX_OWNER_PREFIX_AIO1)) = _

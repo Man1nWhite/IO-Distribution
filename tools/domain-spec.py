@@ -14,8 +14,9 @@
         игнорируются (без ошибок индексов);
       * строка 47 (Hart-мультиплексор TREI S240HC-0) — параллельная съёмка:
         0 каналов, её нет в ROWS_SEPARATE (шкаф «S» не зависит от D13),
-        привязка только к именам АРКС400.AIO.1.* / АРКС400.AIO.3.*,
-        детерминированная и сбалансированная; сирота — предупреждение;
+        привязка только к моделям AIO.1.* / AIO.3.* с необязательным
+        префиксом АРКС400.; детерминированная и сбалансированная;
+        сирота — предупреждение;
       * P0-1 регрессионный guard: в общем пуле oldAI считают только по проходу 2
         (строка 51: барьеры mIsBar+FAM_AI+DIR_AI), с ограничением mCapAI,
         «Or mIsMux» нет;
@@ -130,16 +131,17 @@ SPEC = {
             "name": "HART Мультиплексор",
             "model": "TREI S240HC-0",
             "channels_consumed": 0,
-            "co_located_with": ["АРКС400.AIO.1.", "АРКС400.AIO.3."],
+            "co_located_with": ["AIO.1.", "AIO.3."],
+            "optional_manufacturer_prefix": "АРКС400.",
             "separate_cabinet": False,
             "in_rows_mux": True,
             "in_rows_separate": False,
             "desc": ("параллельная съёмка с AI/AO-сигналов: 0 каналов из пула, "
-                     "привязка только к моделям АРКС400.AIO.1.* / "
-                     "АРКС400.AIO.3.* (наименьшее число привязанных, при "
-                     "равенстве — наименьшая суммарная ширина, затем порядок "
-                     "индексов), тот же шкаф при любом D13; сирота — "
-                     "предупреждение и одиночное размещение"),
+                     "привязка только к моделям AIO.1.* / AIO.3.* с "
+                     "необязательным префиксом АРКС400. (наименьшее число "
+                     "привязанных, при равенстве — наименьшая суммарная "
+                     "ширина, затем порядок индексов), тот же шкаф при любом "
+                     "D13; сирота — предупреждение и одиночное размещение"),
         },
         48: {
             "kind": "removed",
@@ -373,8 +375,12 @@ def build_instances(d13, rows, service, fallback_widths):
 
 
 def is_mux_owner(inst):
-    """Только модельные префиксы АРКС400.AIO.1.* и АРКС400.AIO.3.*."""
+    """AIO.1/AIO.3 с необязательным полным префиксом АРКС400."""
     name = norm_name(inst.name)
+    manufacturer = norm_name(
+        SPEC["rows"][47]["optional_manufacturer_prefix"])
+    if name.startswith(manufacturer):
+        name = name[len(manufacturer):]
     return any(name.startswith(norm_name(prefix))
                for prefix in SPEC["rows"][47]["co_located_with"])
 
@@ -506,7 +512,7 @@ def distribute_mux(insts, warns):
         return None
     if not mods:
         warns.append("Мультиплексоры (строка 47, %d шт.): нет аналоговых "
-                     "модулей АРКС400.AIO.1/АРКС400.AIO.3, к которым можно "
+                     "модулей семейств AIO.1/AIO.3, к которым можно "
                      "привязать съёмку. Добавьте модуль одного из этих "
                      "семейств; мультиплексоры размещены одиночными "
                      "элементами." % len(muxes))
@@ -717,15 +723,19 @@ def check_model(text):
     check("мультиплексор привязывается к владельцу (mAnalogOwner(i) = mods(best))",
           "mAnalogOwner(i) = mods(best)" in text, True)
     mux = SPEC["rows"][47]
-    check("MUX owner prefixes АРКС400.AIO.1/AIO.3 == Module1.bas",
+    check("MUX owner prefixes AIO.1/AIO.3 == Module1.bas",
           [bas_string_const("MUX_OWNER_PREFIX_AIO1"),
            bas_string_const("MUX_OWNER_PREFIX_AIO3")],
           mux["co_located_with"])
+    check("MUX optional manufacturer prefix == Module1.bas",
+          bas_string_const("MUX_OWNER_MANUFACTURER_PREFIX"),
+          mux["optional_manufacturer_prefix"])
     owner_start = text.find("Private Function ЭтоДопустимыйВладелецМультиплексора(")
     owner_end = text.find("End Function", owner_start)
     owner_code = text[owner_start:owner_end] if owner_start >= 0 and owner_end >= 0 else ""
     check("Module1 normalizes name and checks both mux-owner prefixes",
           ("НормИмяService(nm)" in owner_code and
+           "MUX_OWNER_MANUFACTURER_PREFIX" in owner_code and
            "MUX_OWNER_PREFIX_AIO1" in owner_code and
            "MUX_OWNER_PREFIX_AIO3" in owner_code), True)
     mux_start = text.find("Private Sub РаспределитьМультиплексоры()")
@@ -849,7 +859,7 @@ def check_golden(book):
     owners = [x.owner for x in muxes]
     check("золотой: все 4 привязаны к модулям (owner > 0)",
           [o > 0 for o in owners], [True] * g["mux_qty"])
-    check("золотой: владельцы — только АРКС400.AIO.1/AIO.3",
+    check("золотой: владельцы — только модели AIO.1/AIO.3",
           [is_mux_owner(by_idx[o]) for o in owners if o > 0],
           [True] * g["mux_qty"])
     check("золотой: съёмки не набиваются на один модуль (баланс)",
@@ -1442,10 +1452,10 @@ def cmd_sync(book):
 # ---------------------------------------------------------------------------
 
 SVC_TEST = {
-    "АРКС400.AIO.1.16/2.CLU2": {"ai": 16, "ao": 2, "width": 165.0},
-    "АРКС400.AIO.2.32/2.CLU22": {"ai": 32, "ao": 2, "width": 170.0},
-    "АРКС400.AIO.1.00/2.CLU2": {"ai": 0, "ao": 2, "width": 165.0},
-    "АРКС400.AIO.3.12/6.CLU2": {"ai": 12, "ao": 6, "width": 174.0},
+    "AIO.1.16/2.CLU2": {"ai": 16, "ao": 2, "width": 165.0},
+    "AIO.2.32/2.CLU22": {"ai": 32, "ao": 2, "width": 170.0},
+    "AIO.1.00/2.CLU2": {"ai": 0, "ao": 2, "width": 165.0},
+    "AIO.3.12/6.CLU2": {"ai": 12, "ao": 6, "width": 174.0},
     "ЛПА-350-110": {"ch": 1, "width": 13.0},
     "БИ-004-Б": {"ch": 1, "width": 23.0},
     "ЛПА-151-111": {"ch": 1, "width": 23.0},
@@ -1461,13 +1471,13 @@ def scen_rows(mod28=0, mod29=0, mod31=0, mod32=0, mux=0,
               r49=0, r50=0, r51=0, r52=0, row48=0):
     rows = {}
     if mod28:
-        rows[28] = ("АРКС400.AIO.3.12/6.CLU2", mod28)
+        rows[28] = ("AIO.3.12/6.CLU2", mod28)
     if mod29:
-        rows[29] = ("АРКС400.AIO.2.32/2.CLU22", mod29)
+        rows[29] = ("AIO.2.32/2.CLU22", mod29)
     if mod31:
-        rows[31] = ("АРКС400.AIO.1.16/2.CLU2", mod31)
+        rows[31] = ("AIO.1.16/2.CLU2", mod31)
     if mod32:
-        rows[32] = ("АРКС400.AIO.1.00/2.CLU2", mod32)
+        rows[32] = ("AIO.1.00/2.CLU2", mod32)
     if mux:
         rows[47] = ("TREI S240HC-0", mux)
     if r49:
@@ -1547,7 +1557,7 @@ def t_orphan_mux():
     """Сирота: D47=2 без AIO.1/AIO.3 → одно предупреждение, без падения."""
     insts, warns, res = _sim(False, scen_rows(mux=2))
     assert len(warns) == 1 and "строка 47, 2 шт." in warns[0], warns
-    assert "АРКС400.AIO.1/АРКС400.AIO.3" in warns[0], warns
+    assert "AIO.1/AIO.3" in warns[0], warns
     assert all(x.owner == 0 for x in insts if x.is_mux), insts
     assert res["pass4"] is None
 
@@ -1555,7 +1565,7 @@ def t_orphan_mux():
 def t_mux_excludes_other_families():
     """AIO.2 не владеет мультиплексором: съёмка остаётся одиночной."""
     insts, warns, _res = _sim(False, scen_rows(mod29=1, mux=2))
-    assert len(warns) == 1 and "АРКС400.AIO.1/АРКС400.AIO.3" in warns[0], warns
+    assert len(warns) == 1 and "AIO.1/AIO.3" in warns[0], warns
     assert all(x.owner == 0 for x in insts if x.is_mux), insts
 
 
