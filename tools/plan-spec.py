@@ -821,6 +821,70 @@ def scenario_clu22_two_sided():
           rails.clear == [False, False, False, True], str(rails.clear))
 
 
+def scenario_clu22_chain():
+    """Этап 2.2а (РазместитьЦепочкуЗазора): цепочка CLU22 одним блоком —
+    модули подряд, барьеры после, одна рейка-зазор на весь блок."""
+    rails = Rails([(1, "M", 1440)] * 4)
+    lens = [160.0, 160.0, 23.0, 13.0]      # два CLU22 + два барьера
+    items, blocks = [0, 1, 2, 3], [1, 1, 1, 1]
+    placed = {}
+    res = try_place_group_in_cab(rails, lens, placed, 1, "M", items, blocks,
+                                 clr={0, 1})
+    check("цепочка CLU22: размещена одним блоком", res["ok"])
+    rail = placed[0]
+    check("цепочка CLU22: оба модуля на одной рейке", placed[1] == rail,
+          str(placed))
+    check("цепочка CLU22: порядок — модули подряд, барьеры после",
+          rails.elems[rail] == [0, 1, 2, 3], str(rails.elems[rail]))
+    clu = [i for i in range(4) if rails.clu[i]]
+    clear = [i for i in range(4) if rails.clear[i]]
+    check("цепочка CLU22: одна CLU22-рейка — один зазор",
+          clu == [rail] and clear == [i for i in range(4)
+                                      if i != rail and rails.clear[i]],
+          f"clu={clu}, clear={clear}")
+    check("цепочка CLU22: зазор не на самой цепочке",
+          rails.clear[rail] is False and len(clear) == 1,
+          f"clear={clear}")
+    usable = sum(1 for i in range(4) if rails.cap[i] > 0)
+    check("цепочка CLU22: работоспособных 3 из 4", usable == 3, str(usable))
+    probs = check_invariants("цепочка CLU22", rails, lens, placed,
+                             [(items, 1)])
+    check("цепочка CLU22: инварианты", not probs, "; ".join(probs))
+
+
+def scenario_clu22_chain_split():
+    """Цепочка не влезает в одну рейку — укладчик распределяет её по
+    рейкам шкафа; на каждой рейке модули идут раньше барьеров, а на
+    каждой CLU22-рейке назначается свой зазор."""
+    rails = Rails([(1, "M", 300)] * 4)
+    lens = [160.0, 160.0, 23.0, 13.0]
+    items, blocks = [0, 1, 2, 3], [1, 1, 1, 1]
+    placed = {}
+    res = try_place_group_in_cab(rails, lens, placed, 1, "M", items, blocks,
+                                 clr={0, 1})
+    check("цепочка CLU22 (дробь): размещена", res["ok"])
+    mods = {0, 1}
+    for ri, elems in enumerate(rails.elems):
+        if not elems:
+            continue
+        bar_pos = [p for p, e in enumerate(elems) if e not in mods]
+        mod_pos = [p for p, e in enumerate(elems) if e in mods]
+        check(f"цепочка CLU22 (дробь): рейка {ri} — модули раньше барьеров",
+              not bar_pos or not mod_pos or max(mod_pos) < min(bar_pos),
+              str(elems))
+    clu = [i for i in range(4) if rails.clu[i]]
+    clear = [i for i in range(4) if rails.clear[i]]
+    check("цепочка CLU22 (дробь): две CLU22-рейки — два зазора",
+          len(clu) == 2 and len(clear) == 2 and not (set(clu) & set(clear)),
+          f"clu={clu}, clear={clear}")
+    usable = sum(1 for i in range(4) if rails.cap[i] > 0)
+    check("цепочка CLU22 (дробь): работоспособных 2 из 4", usable == 2,
+          str(usable))
+    probs = check_invariants("цепочка CLU22 (дробь)", rails, lens, placed,
+                             [(items, 1)])
+    check("цепочка CLU22 (дробь): инварианты", not probs, "; ".join(probs))
+
+
 # ---------------------------------------------------------------------------
 # Рандом со сверкой с брутфорсом.
 # ---------------------------------------------------------------------------
@@ -922,6 +986,8 @@ def main():
     scenario_clu22_rail_reused()
     scenario_clu22_zone_not_target()
     scenario_clu22_two_sided()
+    scenario_clu22_chain()
+    scenario_clu22_chain_split()
     # Время прогона печатается: рандом сверяется с брутфорсом, а тот на
     # невозможных задачах экспоненциален. Дешёвый отказ в brute_force
     # снимает часть таких случаев, но не все (бывает, что сумма влезает,

@@ -14,8 +14,8 @@
         игнорируются (без ошибок индексов);
       * строка 47 (Hart-мультиплексор TREI S240HC-0) — параллельная съёмка:
         0 каналов, её нет в ROWS_SEPARATE (шкаф «S» не зависит от D13),
-        привязка к модулю 28–32 детерминированная и сбалансированная, сирота
-        — предупреждение, а не ошибка 38;
+        группируется только с AIO.1/AIO.3, привязка детерминированная и
+        сбалансированная, нет таких модулей — ошибка 85;
       * P0-1 регрессионный guard: в общем пуле oldAI считают только по проходу 2
         (строка 51: барьеры mIsBar+FAM_AI+DIR_AI), с ограничением mCapAI,
         «Or mIsMux» нет;
@@ -25,7 +25,7 @@
       * золотой пример Example.xlsm (симуляция): пул AI/AO 118 каналов,
         потребность 55 (строка 51: 5 + строка 52: 50 + строка 47: 0),
         ноль переполнений и предупреждений, 4× мультиплексор привязаны
-        к модулям 28–32;
+        к модулям AIO.1/AIO.3;
       * зеркала и обещания README (бывшие check-sync.py и check-readme-map.py):
         константы Module1.bas ↔ tools/*-spec.py, таблицы «Строки» и
         «Запасные ширины» ↔ defRows/defLensFallback, номера ошибок ↔ таблица
@@ -43,7 +43,7 @@
 
   --test  симуляция проходов 1–4 на чистом Python (без Excel и README):
         золотой пример, P0-1 (смешанный модуль, потолок AI, исключение
-        мультиплексора), чистый AO, сирота-мультиплексор, D13=YES,
+        мультиплексора), чистый AO, нет AIO.1/AIO.3 (ошибка 85), D13=YES,
         балансировка съёмок, игнорирование строки 48.
 
   --dump-spec [--format json|md]  каноническая модель SPEC и то, что
@@ -131,10 +131,10 @@ SPEC = {
             "in_rows_mux": True,
             "in_rows_separate": False,
             "desc": ("параллельная съёмка с AI/AO-сигналов: 0 каналов из пула, "
-                     "привязка к модулю 28–32 (наименьшее число привязанных, "
-                     "при равенстве — наименьшая суммарная ширина, затем "
-                     "порядок индексов), тот же шкаф при любом D13; сирота — "
-                     "предупреждение и одиночное размещение"),
+                     "группируется только с модулями AIO.1/AIO.3 (наименьшее "
+                     "число привязанных, при равенстве — наименьшая суммарная "
+                     "ширина, затем порядок индексов), тот же шкаф при любом "
+                     "D13; нет AIO.1/AIO.3 — ошибка 85"),
         },
         48: {
             "kind": "removed",
@@ -469,23 +469,38 @@ def distribute(insts, fam, dir_type, warns):
     return result
 
 
+class SimError(Exception):
+    """Расчёт прерван — зеркало Err.Raise в VBA (например, ошибка 85)."""
+
+
+def _is_mux_owner(x):
+    """Владелец съёмки: имя без префикса АРКС400. начинается с AIO.1/AIO.3."""
+    nm = norm_name(x.name)
+    if nm.startswith("АРКС400."):
+        nm = nm[len("АРКС400."):]
+    return nm.startswith("AIO.1.") or nm.startswith("AIO.3.")
+
+
 def distribute_mux(insts, warns):
-    """РаспределитьМультиплексоры — зеркало прохода 3 (0 каналов, привязка)."""
+    """РаспределитьМультиплексоры — зеркало прохода 3 (0 каналов, привязка).
+
+    Владелец — только модуль AIO.1/AIO.3; нет таких модулей — ошибка 85.
+    """
     if not insts:
         return None
     mods = [x for x in insts
             if not x.is_sep and not x.is_bar and not x.is_mux
-            and x.fam in (FAM_TC, FAM_AI)]
+            and x.fam in (FAM_TC, FAM_AI) and _is_mux_owner(x)]
     muxes = [x for x in insts
              if x.is_mux and not x.is_sep and x.owner == 0]
     if not muxes:
         return None
     if not mods:
-        warns.append("Мультиплексоры (строка 47, %d шт.): нет аналоговых "
-                     "модулей 28-32, к которым можно привязать съёмку. "
-                     "Добавьте модули строк 28-32; мультиплексоры размещены "
-                     "одиночными элементами." % len(muxes))
-        return None                      # VBA: Exit For — без предупреждений на каждый
+        # VBA: Err.Raise vbObjectError + 85 — расчёт прерывается.
+        raise SimError(
+            "Hart-мультиплексоры (строка 47, %d шт.): нет модулей "
+            "АРКС400.AIO.1 или АРКС400.AIO.3 — съёмку можно группировать "
+            "только с ними." % len(muxes))
 
     cnt = {}
     ln = {}
@@ -694,8 +709,8 @@ def check_model(text):
     check("строка 47 не в ROWS_SEPARATE: шкаф «S» не зависит от D13",
           47 in [int(x) for x in (bas_string_const("ROWS_SEPARATE") or "").split(",")],
           False)
-    check("сирота-мультиплексор: предупреждение в коде есть",
-          "нет аналоговых модулей" in text, True)
+    check("сирота-мультиплексор: ошибка 85 в коде есть",
+          "vbObjectError + 85" in text, True)
     check("ошибка 38 снята: vbObjectError + 38 отсутствует",
           "vbObjectError + 38" in text, False)
 
@@ -740,8 +755,9 @@ def check_golden(book):
     check("золотой: все 4 привязаны к модулям (owner > 0)",
           [o > 0 for o in owners], [True] * g["mux_qty"])
     owner_rows = sorted({by_idx[o].row for o in owners if o > 0})
-    check("золотой: владельцы — модули 28–32",
-          all(28 <= r <= 32 for r in owner_rows), True)
+    check("золотой: владельцы — модули 28–32 с именем AIO.1/AIO.3",
+          all(28 <= r <= 32 for r in owner_rows)
+          and all(_is_mux_owner(by_idx[o]) for o in owners if o > 0), True)
     check("золотой: съёмки не набиваются на один модуль (баланс)",
           max(Counter(owners).values()) if owners else 0, 1)
 
@@ -1442,11 +1458,14 @@ def t_pure_ao_overflow():
 
 
 def t_orphan_mux():
-    """Сирота: D47=2 без модулей 28–32 → одно предупреждение, без падения."""
-    insts, warns, res = _sim(False, scen_rows(mux=2))
-    assert len(warns) == 1 and "строка 47, 2 шт." in warns[0], warns
-    assert all(x.owner == 0 for x in insts if x.is_mux), insts
-    assert res["pass4"] is None
+    """Нет AIO.1/AIO.3 → ошибка 85; AIO.2.32 под съёмку не идёт."""
+    for rows in (scen_rows(mux=2), scen_rows(mod29=1, mux=1)):
+        try:
+            _sim(False, rows)
+        except SimError as e:
+            assert "строка 47" in str(e), e
+        else:
+            raise AssertionError("ожидалась SimError (ошибка 85): %r" % rows)
 
 
 def t_d13_yes_colocation():
@@ -1464,7 +1483,7 @@ def t_d13_yes_colocation():
 
 
 def t_mux_balance():
-    """Баланс: 27 модулей, 4 съёмки — по одной на модуль, детерминированный порядок."""
+    """Баланс: 26 модулей AIO.1/AIO.3 (AIO.2.32 не годится), 4 съёмки."""
     insts, warns, _res = _sim(False, scen_rows(mod29=1, mod31=4, mod32=22,
                                                mux=4))
     assert warns == [], warns
@@ -1472,8 +1491,10 @@ def t_mux_balance():
     owners = [x.owner for x in muxes]
     assert len(set(owners)) == 4, owners
     mods = [x.idx for x in insts
-            if not x.is_bar and not x.is_mux and x.fam in (FAM_TC, FAM_AI)]
+            if not x.is_bar and not x.is_mux and x.fam in (FAM_TC, FAM_AI)
+            and _is_mux_owner(x)]
     assert owners == mods[:4], (owners, mods[:4])
+    assert all(_is_mux_owner(x) for x in insts if x.idx in owners), owners
 
 
 def t_row48_ignored():
@@ -1498,6 +1519,7 @@ def t_golden(book):
     owners = [x.owner for x in muxes]
     assert all(o > 0 for o in owners), owners
     assert all(28 <= by_idx[o].row <= 32 for o in owners), owners
+    assert all(_is_mux_owner(by_idx[o]) for o in owners), owners
     assert max(Counter(owners).values()) == 1, owners
     res4 = res["pass4"]
     assert res4["total_cap"] == g["pool_channels"], res4
@@ -1514,10 +1536,10 @@ TESTS = [
     ("симуляция P0-1: мультиплексор исключён из oldAI", t_p0_mux_excluded),
     ("симуляция: чистый AO — мультиплексор + 2 влезает", t_pure_ao_fits),
     ("симуляция: чистый AO — +3 → переполнение 1", t_pure_ao_overflow),
-    ("симуляция: сирота-мультиплексор → предупреждение, без падения",
+    ("симуляция: нет AIO.1/AIO.3 → ошибка 85, AIO.2.32 не годится",
      t_orphan_mux),
     ("симуляция: D13=YES — съёмка в шкафу «M» с модулем", t_d13_yes_colocation),
-    ("симуляция: балансировка 4 съёмок по 27 модулям", t_mux_balance),
+    ("симуляция: балансировка 4 съёмок по 26 модулям AIO.1/AIO.3", t_mux_balance),
     ("симуляция: строка 48 игнорируется (старая книга)", t_row48_ignored),
 ]
 
