@@ -14,21 +14,22 @@
         игнорируются (без ошибок индексов);
       * строка 47 (Hart-мультиплексор TREI S240HC-0) — параллельная съёмка:
         0 каналов, её нет в ROWS_SEPARATE (шкаф «S» не зависит от D13),
-        привязка к модулю 28–32 детерминированная и сбалансированная, сирота
-        — предупреждение, а не ошибка 38;
+        привязка только к именам АРКС400.AIO.1.* / АРКС400.AIO.3.*,
+        детерминированная и сбалансированная; сирота — предупреждение;
       * P0-1 регрессионный guard: в общем пуле oldAI считают только по проходу 2
         (строка 51: барьеры mIsBar+FAM_AI+DIR_AI), с ограничением mCapAI,
         «Or mIsMux» нет;
       * rail-budget CLU22: точные модели из SPEC, отдельный rail-equivalent
-        на занятую CLU22-рейку, проверка per-cabinet и приоритет до P410/DIO/
-        обычных аналогов; сценарии и рандомизированная сверка — plan-spec.py;
+        на занятую CLU22-рейку; сначала резервируются KDI/KDO для P410,
+        затем CLU22 размещаются до DIO/обычных модулей; сценарии и рандом —
+        plan-spec.py;
       * реестр намеренного поведения X10_DOUBLING и B18_D18_SILENT:
         комментарии INTENTIONAL в коде на месте (не «чинить»);
       * ошибка 38 снята: vbObjectError + 38 в коде нет;
       * золотой пример Example.xlsm (симуляция): пул AI/AO 118 каналов,
         потребность 55 (строка 51: 5 + строка 52: 50 + строка 47: 0),
         ноль переполнений и предупреждений, 4× мультиплексор привязаны
-        к модулям 28–32;
+        только к допустимым AIO.1/AIO.3;
       * зеркала и обещания README (бывшие check-sync.py и check-readme-map.py):
         константы Module1.bas ↔ tools/*-spec.py, таблицы «Строки» и
         «Запасные ширины» ↔ defRows/defLensFallback, номера ошибок ↔ таблица
@@ -129,14 +130,15 @@ SPEC = {
             "name": "HART Мультиплексор",
             "model": "TREI S240HC-0",
             "channels_consumed": 0,
-            "co_located_with": list(range(28, 33)),
+            "co_located_with": ["АРКС400.AIO.1.", "АРКС400.AIO.3."],
             "separate_cabinet": False,
             "in_rows_mux": True,
             "in_rows_separate": False,
             "desc": ("параллельная съёмка с AI/AO-сигналов: 0 каналов из пула, "
-                     "привязка к модулю 28–32 (наименьшее число привязанных, "
-                     "при равенстве — наименьшая суммарная ширина, затем "
-                     "порядок индексов), тот же шкаф при любом D13; сирота — "
+                     "привязка только к моделям АРКС400.AIO.1.* / "
+                     "АРКС400.AIO.3.* (наименьшее число привязанных, при "
+                     "равенстве — наименьшая суммарная ширина, затем порядок "
+                     "индексов), тот же шкаф при любом D13; сирота — "
                      "предупреждение и одиночное размещение"),
         },
         48: {
@@ -173,7 +175,7 @@ SPEC = {
         "clu22": {
             "models": ["AIO.2.32/0.CLU22", "AIO.2.32/2.CLU22"],
             "penalty": 1,
-            "priority": "place all CLU22 groups before ordinary modules",
+            "priority": "place after P410-reserved KDI/KDO, before DIO and other ordinary modules",
             "share_remaining_capacity": True,
             "count": "distinct occupied rails per cabinet",
         },
@@ -370,6 +372,13 @@ def build_instances(d13, rows, service, fallback_widths):
     return insts
 
 
+def is_mux_owner(inst):
+    """Только модельные префиксы АРКС400.AIO.1.* и АРКС400.AIO.3.*."""
+    name = norm_name(inst.name)
+    return any(name.startswith(norm_name(prefix))
+               for prefix in SPEC["rows"][47]["co_located_with"])
+
+
 def distribute(insts, fam, dir_type, warns):
     """РаспределитьАналоговыеБарьеры(fam, dirType) — зеркало проходов 1, 2, 4."""
     if not insts:
@@ -490,16 +499,17 @@ def distribute_mux(insts, warns):
         return None
     mods = [x for x in insts
             if not x.is_sep and not x.is_bar and not x.is_mux
-            and x.fam in (FAM_TC, FAM_AI)]
+            and is_mux_owner(x)]
     muxes = [x for x in insts
              if x.is_mux and not x.is_sep and x.owner == 0]
     if not muxes:
         return None
     if not mods:
         warns.append("Мультиплексоры (строка 47, %d шт.): нет аналоговых "
-                     "модулей 28-32, к которым можно привязать съёмку. "
-                     "Добавьте модули строк 28-32; мультиплексоры размещены "
-                     "одиночными элементами." % len(muxes))
+                     "модулей АРКС400.AIO.1/АРКС400.AIO.3, к которым можно "
+                     "привязать съёмку. Добавьте модуль одного из этих "
+                     "семейств; мультиплексоры размещены одиночными "
+                     "элементами." % len(muxes))
         return None                      # VBA: Exit For — без предупреждений на каждый
 
     cnt = {}
@@ -706,6 +716,25 @@ def check_model(text):
           bool(re.search(r"(?m)^\s*ElseIf isMux\b", text)), False)
     check("мультиплексор привязывается к владельцу (mAnalogOwner(i) = mods(best))",
           "mAnalogOwner(i) = mods(best)" in text, True)
+    mux = SPEC["rows"][47]
+    check("MUX owner prefixes АРКС400.AIO.1/AIO.3 == Module1.bas",
+          [bas_string_const("MUX_OWNER_PREFIX_AIO1"),
+           bas_string_const("MUX_OWNER_PREFIX_AIO3")],
+          mux["co_located_with"])
+    owner_start = text.find("Private Function ЭтоДопустимыйВладелецМультиплексора(")
+    owner_end = text.find("End Function", owner_start)
+    owner_code = text[owner_start:owner_end] if owner_start >= 0 and owner_end >= 0 else ""
+    check("Module1 normalizes name and checks both mux-owner prefixes",
+          ("НормИмяService(nm)" in owner_code and
+           "MUX_OWNER_PREFIX_AIO1" in owner_code and
+           "MUX_OWNER_PREFIX_AIO3" in owner_code), True)
+    mux_start = text.find("Private Sub РаспределитьМультиплексоры()")
+    mux_end = text.find("End Sub", mux_start)
+    mux_code = text[mux_start:mux_end] if mux_start >= 0 and mux_end >= 0 else ""
+    check("mux candidate loop uses the restricted model-name predicate",
+          "ЭтоДопустимыйВладелецМультиплексора(mName(i))" in mux_code, True)
+    check("mux candidate loop does not accept all TC/AI families",
+          "mFam(i) = FAM_TC Or mFam(i) = FAM_AI" in mux_code, False)
     check("строка 47 не в ROWS_SEPARATE: шкаф «S» не зависит от D13",
           47 in [int(x) for x in (bas_string_const("ROWS_SEPARATE") or "").split(",")],
           False)
@@ -720,6 +749,9 @@ def check_model(text):
           bas_string_const("RAIL_CLASS_CLU22"), rail_class)
     check("CLU22_RAIL_PENALTY == SPEC", bas_const("CLU22_RAIL_PENALTY"),
           str(rail["penalty"]))
+    check("CLU22 priority SPEC: after P410 KDI/KDO, before ordinary modules",
+          rail["priority"],
+          "place after P410-reserved KDI/KDO, before DIO and other ordinary modules")
     check("CLU22-класс назначается экземпляру по имени",
           "mIsClu22(idx) = ЭтоCLU22(nm)" in text, True)
     check("rail-budget SPEC: D18 отдельно для каждого шкафа",
@@ -758,10 +790,22 @@ def check_model(text):
         return match.start() if match else -1
 
     special_pos = call_position("РазместитьCLU22Модули")
+    p410_calls = [m.start() for m in re.finditer(
+        r"(?m)^[ \t]*ЗакрепитьРелеЗаКонтроллером\b", main)]
+    p410_next = main.find("Next c", p410_calls[-1]) if p410_calls else -1
+    p410_end_if = main.find("End If", p410_next) if p410_next >= 0 else -1
+    p410_block = main[p410_calls[0]:special_pos] if p410_calls and special_pos >= 0 else ""
+    p410_before_clu22 = (
+        len(p410_calls) == 2 and
+        "c, TYP_DI, DI_PER_CTRL" in p410_block and
+        "c, TYP_DO, DO_PER_CTRL" in p410_block and
+        p410_calls[-1] < p410_next < p410_end_if < special_pos)
+    check("P410 KDI/KDO placement completes before CLU22",
+          p410_before_clu22, True)
     later_positions = [call_position(name) for name in (
-        "ЗакрепитьРелеЗаКонтроллером", "РазместитьГруппуDIO",
-        "РазместитьАналоговуюГруппу", "РазместитьОдиночный")]
-    check("CLU22 размещается до P410, DIO, обычных аналогов и одиночных",
+        "РазместитьГруппуDIO", "РазместитьАналоговуюГруппу",
+        "РазместитьОдиночный")]
+    check("CLU22 remains before DIO, ordinary analog groups and singles",
           special_pos >= 0 and all(pos > special_pos for pos in later_positions),
           True)
 
@@ -805,9 +849,9 @@ def check_golden(book):
     owners = [x.owner for x in muxes]
     check("золотой: все 4 привязаны к модулям (owner > 0)",
           [o > 0 for o in owners], [True] * g["mux_qty"])
-    owner_rows = sorted({by_idx[o].row for o in owners if o > 0})
-    check("золотой: владельцы — модули 28–32",
-          all(28 <= r <= 32 for r in owner_rows), True)
+    check("золотой: владельцы — только АРКС400.AIO.1/AIO.3",
+          [is_mux_owner(by_idx[o]) for o in owners if o > 0],
+          [True] * g["mux_qty"])
     check("золотой: съёмки не набиваются на один модуль (баланс)",
           max(Counter(owners).values()) if owners else 0, 1)
 
@@ -1398,9 +1442,10 @@ def cmd_sync(book):
 # ---------------------------------------------------------------------------
 
 SVC_TEST = {
-    "AIO.1.16/2": {"ai": 16, "ao": 2, "width": 165.0},
-    "AIO.2.32/2": {"ai": 32, "ao": 2, "width": 170.0},
-    "AIO.1.00/2": {"ai": 0, "ao": 2, "width": 165.0},
+    "АРКС400.AIO.1.16/2.CLU2": {"ai": 16, "ao": 2, "width": 165.0},
+    "АРКС400.AIO.2.32/2.CLU22": {"ai": 32, "ao": 2, "width": 170.0},
+    "АРКС400.AIO.1.00/2.CLU2": {"ai": 0, "ao": 2, "width": 165.0},
+    "АРКС400.AIO.3.12/6.CLU2": {"ai": 12, "ao": 6, "width": 174.0},
     "ЛПА-350-110": {"ch": 1, "width": 13.0},
     "БИ-004-Б": {"ch": 1, "width": 23.0},
     "ЛПА-151-111": {"ch": 1, "width": 23.0},
@@ -1412,15 +1457,17 @@ SVC_TEST = {
 SVC_TEST = {norm_name(k): v for k, v in SVC_TEST.items()}
 
 
-def scen_rows(mod29=0, mod31=0, mod32=0, mux=0,
+def scen_rows(mod28=0, mod29=0, mod31=0, mod32=0, mux=0,
               r49=0, r50=0, r51=0, r52=0, row48=0):
     rows = {}
+    if mod28:
+        rows[28] = ("АРКС400.AIO.3.12/6.CLU2", mod28)
     if mod29:
-        rows[29] = ("AIO.2.32/2", mod29)
+        rows[29] = ("АРКС400.AIO.2.32/2.CLU22", mod29)
     if mod31:
-        rows[31] = ("AIO.1.16/2", mod31)
+        rows[31] = ("АРКС400.AIO.1.16/2.CLU2", mod31)
     if mod32:
-        rows[32] = ("AIO.1.00/2", mod32)
+        rows[32] = ("АРКС400.AIO.1.00/2.CLU2", mod32)
     if mux:
         rows[47] = ("TREI S240HC-0", mux)
     if r49:
@@ -1497,11 +1544,35 @@ def t_pure_ao_overflow():
 
 
 def t_orphan_mux():
-    """Сирота: D47=2 без модулей 28–32 → одно предупреждение, без падения."""
+    """Сирота: D47=2 без AIO.1/AIO.3 → одно предупреждение, без падения."""
     insts, warns, res = _sim(False, scen_rows(mux=2))
     assert len(warns) == 1 and "строка 47, 2 шт." in warns[0], warns
+    assert "АРКС400.AIO.1/АРКС400.AIO.3" in warns[0], warns
     assert all(x.owner == 0 for x in insts if x.is_mux), insts
     assert res["pass4"] is None
+
+
+def t_mux_excludes_other_families():
+    """AIO.2 не владеет мультиплексором: съёмка остаётся одиночной."""
+    insts, warns, _res = _sim(False, scen_rows(mod29=1, mux=2))
+    assert len(warns) == 1 and "АРКС400.AIO.1/АРКС400.AIO.3" in warns[0], warns
+    assert all(x.owner == 0 for x in insts if x.is_mux), insts
+
+
+def t_mux_allows_only_aio1_and_aio3():
+    """AIO.1/AIO.3 допустимы, даже если AIO.3 лежит в строке семейства TC."""
+    insts, warns, _res = _sim(
+        False, scen_rows(mod28=1, mod29=1, mod31=1, mux=3))
+    by_idx = {x.idx: x for x in insts}
+    muxes = [x for x in insts if x.is_mux]
+    owners = [x.owner for x in muxes]
+    eligible = [x.idx for x in insts if is_mux_owner(x)]
+    assert warns == [], warns
+    assert len(eligible) == 2, eligible
+    assert by_idx[eligible[0]].fam == FAM_TC, by_idx[eligible[0]]
+    assert set(owners) == set(eligible), owners
+    assert all(is_mux_owner(by_idx[o]) for o in owners), owners
+    assert not any("AIO.2." in by_idx[o].name for o in owners), owners
 
 
 def t_d13_yes_colocation():
@@ -1519,7 +1590,7 @@ def t_d13_yes_colocation():
 
 
 def t_mux_balance():
-    """Баланс: 27 модулей, 4 съёмки — по одной на модуль, детерминированный порядок."""
+    """Баланс 4 съёмок по 26 допустимым модулям; AIO.2 исключён."""
     insts, warns, _res = _sim(False, scen_rows(mod29=1, mod31=4, mod32=22,
                                                mux=4))
     assert warns == [], warns
@@ -1527,7 +1598,7 @@ def t_mux_balance():
     owners = [x.owner for x in muxes]
     assert len(set(owners)) == 4, owners
     mods = [x.idx for x in insts
-            if not x.is_bar and not x.is_mux and x.fam in (FAM_TC, FAM_AI)]
+            if not x.is_bar and not x.is_mux and is_mux_owner(x)]
     assert owners == mods[:4], (owners, mods[:4])
 
 
@@ -1552,7 +1623,7 @@ def t_golden(book):
     assert len(muxes) == g["mux_qty"], len(muxes)
     owners = [x.owner for x in muxes]
     assert all(o > 0 for o in owners), owners
-    assert all(28 <= by_idx[o].row <= 32 for o in owners), owners
+    assert all(is_mux_owner(by_idx[o]) for o in owners), owners
     assert max(Counter(owners).values()) == 1, owners
     res4 = res["pass4"]
     assert res4["total_cap"] == g["pool_channels"], res4
@@ -1571,8 +1642,13 @@ TESTS = [
     ("симуляция: чистый AO — +3 → переполнение 1", t_pure_ao_overflow),
     ("симуляция: сирота-мультиплексор → предупреждение, без падения",
      t_orphan_mux),
+    ("симуляция: AIO.2 не принимает Hart-мультиплексор",
+     t_mux_excludes_other_families),
+    ("симуляция: Hart-мультиплексоры только с AIO.1/AIO.3",
+     t_mux_allows_only_aio1_and_aio3),
     ("симуляция: D13=YES — съёмка в шкафу «M» с модулем", t_d13_yes_colocation),
-    ("симуляция: балансировка 4 съёмок по 27 модулям", t_mux_balance),
+    ("симуляция: балансировка 4 съёмок по 26 допустимым модулям",
+     t_mux_balance),
     ("симуляция: строка 48 игнорируется (старая книга)", t_row48_ignored),
 ]
 

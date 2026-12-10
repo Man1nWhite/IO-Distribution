@@ -7,8 +7,10 @@
 реек с равным свободным местом), `TryPlaceGroupInCab`,
 `TryPlacePartialSplit` (фазы 1 и 2; фаза 2 начинает со второго блока — её
 первый вариант повторял бы первый вариант фазы 1), `CommitPlan` и
-`РазместитьСвязкуНаСвободнойРейке` (этап 1.1, шкаф P410). Порядок обхода,
-сортировка блоков по убыванию и выбор реек повторяют VBA; размещение
+`РазместитьСвязкуНаСвободнойРейке` (этап 1.1, шкаф P410). Канонический
+сценарий повторяет порядок: сначала P410 резервирует KDI/KDO, затем CLU22
+используют допустимые занятые рейки, а после них — обычные модули. Порядок
+обхода, сортировка блоков по убыванию и выбор реек повторяют VBA; размещение
 фиксируется только после успешной укладки всей группы (как `CommitPlan`),
 неудачная попытка состояние реек не меняет.
 
@@ -603,6 +605,49 @@ def scenario_tight_cabinet():
 
 
 
+def scenario_p410_before_clu22():
+    """P410 KDI/KDO занимают рейки перед CLU22; обычный модуль использует остаток."""
+    rails = Rails([(1, "M", 100)] * 4)
+    lens = [50.0, 50.0]  # агрегированные зарезервированные KDI и KDO
+    placed = {}
+    p410 = []
+    for idx, relay in enumerate(("KDI", "KDO")):
+        ok = place_bundle_on_free_rail(
+            rails, lens, placed, 1, "M", [idx])
+        check("Порядок P410 → CLU22: %s зарезервировано первым" % relay, ok)
+        p410.append(([idx], 1))
+    p410_rails = {placed[idx] for idx in (0, 1)}
+    check("Порядок P410 → CLU22: KDI/KDO заняли две рейки",
+          len(p410_rails) == 2)
+
+    clu_idx = len(lens)
+    lens.append(30.0)
+    clu22 = try_place_group_in_cab(
+        rails, lens, placed, 1, "M", [clu_idx], [0],
+        special_items={clu_idx})
+    check("Порядок P410 → CLU22: CLU22 размещён после резерва",
+          clu22["ok"])
+    clu_rail = placed.get(clu_idx)
+    check("Порядок P410 → CLU22: CLU22 использует рейку P410",
+          clu_rail in p410_rails)
+
+    ordinary_idx = len(lens)
+    lens.append(20.0)
+    ordinary = try_place_group_in_cab(
+        rails, lens, placed, 1, "M", [ordinary_idx], [0])
+    check("Порядок P410 → CLU22: обычный модуль использует остаток CLU22-рейки",
+          ordinary["ok"] and placed.get(ordinary_idx) == clu_rail)
+
+    active = sum(rails.used[i] > EPS for i in rails.cab_rails(1, "M"))
+    special = sum(rails.clu22[i] for i in rails.cab_rails(1, "M"))
+    check("Порядок P410 → CLU22: бюджет учитывает 2 занятые + 1 CLU22-рейку",
+          (active, special) == (2, 1),
+          "active=%d, special=%d" % (active, special))
+    groups = p410 + [([clu_idx], 1), ([ordinary_idx], 1)]
+    probs = check_invariants("P410 → CLU22", rails, lens, placed, groups)
+    check("Порядок P410 → CLU22: инварианты", not probs, "; ".join(probs))
+
+
 def scenario_clu22_one_rail_and_leftovers():
     """Одна CLU22-рейка оставляет бюджет трёх занятых реек; остаток делится."""
     rails = Rails([(1, "M", 100)] * 4)
@@ -895,6 +940,7 @@ def main():
     scenario_dio_seven_of_eight()
     scenario_bundle_wider_than_rail()
     scenario_tight_cabinet()
+    scenario_p410_before_clu22()
     scenario_clu22_one_rail_and_leftovers()
     scenario_clu22_two_rails_per_cabinet()
     scenario_phase2_no_repeat()
