@@ -89,6 +89,9 @@ Private Const SWITCH_RAILS As Long = 1
 ' рейка, где он размещЄн впервые, занимает в шкафу одну рейку под зазор
 ' (пуста€, rCap = 0). —м. “ребует«азора, Ќайти–ейку«азора.
 Private Const CLEARANCE_TAG As String = "CLU22"
+Private Const MUX_OWNER_MANUFACTURER_PREFIX As String = "ј– —400."
+Private Const MUX_OWNER_PREFIX_AIO1 As String = "AIO.1."
+Private Const MUX_OWNER_PREFIX_AIO3 As String = "AIO.3."
 
 Private Const COL_NAME As String = "C"
 Private Const COL_QTY As String = "D"
@@ -1578,6 +1581,9 @@ Private Sub –азместить÷епочку«азора()
     Dim railsUsed As Long
     Dim wasSplit As Boolean
     Dim hitLimit As Boolean
+    Dim plan() As Long
+    Dim localLimit As Boolean
+    Dim nodes As Long
 
     ReDim items(1 To 32)
 
@@ -1623,6 +1629,21 @@ Private Sub –азместить÷епочку«азора()
 
     ' “олько существующие шкафы: свежий шкаф создаст этап 2.2б, если
     ' цепочка не поместилась (иначе можно получить пустой шкаф в счЄте).
+    ' ѕроход 1: целиком на одну рейку в любом шкафу, чтобы не дробитьс€
+    ' в гр€зном первом шкафу при свободном следующем.
+    For c = 1 To cabCount
+        If ¬идЎкафа(c) = "M" Then
+            If TryPlanBlocks( _
+                c, "M", items, blocks, n, 1, _
+                plan, localLimit, nodes) Then
+
+                CommitPlan items, blocks, n, plan, railsUsed
+                Exit Sub
+            End If
+        End If
+    Next c
+
+    ' ѕроход 2: с дроблением по рейкам, если на одну рейку нигде не влезло.
     For c = 1 To cabCount
         If ¬идЎкафа(c) = "M" Then
             If TryPlaceGroupInCab( _
@@ -3468,7 +3489,6 @@ Private Sub –аспределитьћультиплексоры()
     Dim mods() As Long
     Dim muxCnt() As Long
     Dim muxLen() As Double
-    Dim nm As String
 
     If gTotalMods <= 0 Then Exit Sub
 
@@ -3484,8 +3504,7 @@ Private Sub –аспределитьћультиплексоры()
            Not mIsBar(i) And Not mIsMux(i) Then
 
             If mFam(i) = FAM_TC Or mFam(i) = FAM_AI Then
-                nm = UCase$(mName(i))
-                If nm Like "AIO.1.*" Or nm Like "AIO.3.*" Then
+                If Ётоƒопустимый¬ладелецћультиплексора(mName(i)) Then
                     nMod = nMod + 1
                     mods(nMod) = i
                 End If
@@ -3538,6 +3557,26 @@ Private Sub –аспределитьћультиплексоры()
         End If
     Next i
 End Sub
+
+' ѕринимает короткое им€ AIO.1/AIO.3 и полное с префиксом ј– —400.
+' “очка после номера семейства исключает ложное совпадение с AIO.10 и т.п.
+Private Function Ётоƒопустимый¬ладелецћультиплексора( _
+    ByVal nm As String) As Boolean
+
+    Dim key As String
+
+    key = UCase$(Trim$(nm))
+    If Left$(key, Len(MUX_OWNER_MANUFACTURER_PREFIX)) = _
+       MUX_OWNER_MANUFACTURER_PREFIX Then
+        key = Mid$(key, Len(MUX_OWNER_MANUFACTURER_PREFIX) + 1)
+    End If
+
+    Ётоƒопустимый¬ладелецћультиплексора = _
+        (Left$(key, Len(MUX_OWNER_PREFIX_AIO1)) = _
+            MUX_OWNER_PREFIX_AIO1 Or _
+         Left$(key, Len(MUX_OWNER_PREFIX_AIO3)) = _
+            MUX_OWNER_PREFIX_AIO3)
+End Function
 
 Private Function Ќорм»м€Service(ByVal nm As String) As String
     Ќорм»м€Service = UCase$( _

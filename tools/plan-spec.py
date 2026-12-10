@@ -973,6 +973,85 @@ def randomized(trials=600, seed=20261015, caps_pool=(80, 100, 120),
           f"пропущено из-за лимита перебора: {skipped_limit})")
 
 
+def brute_force_clearance(blk_lens, blk_clr, rails):
+    """Брутфорс укладки блоков на рейки с правилом зазора CLU22:
+    проверяет все раскладки блоков, отсеивая те, где нарушен зазор
+    (новая зазор-рейка требует свободной следующей рейки в том же шкафу)."""
+    n_blk = len(blk_lens)
+    n_r = len(rails.cap)
+    free = [rails.cap[i] - rails.used[i] for i in range(n_r)]
+    plan = {}
+
+    def go(k):
+        if k == n_blk:
+            return plan_ok_with_clearance(rails, blk_clr, plan)
+        for r in range(n_r):
+            if free[r] + EPS >= blk_lens[k]:
+                free[r] -= blk_lens[k]
+                plan[k] = r
+                if go(k + 1):
+                    return True
+                free[r] += blk_lens[k]
+        return False
+
+    return go(0)
+
+
+def randomized_clu22(trials=300, seed=20261210):
+    """Сверка TryPlanBlocks с брутфорсом при CLU22-зазорах и занятых рейках."""
+    rng = random.Random(seed)
+    mismatch = dirty = hit_limit = 0
+    placed_ok = placed_no = 0
+    for _ in range(trials):
+        n_rails = rng.randint(1, 4)
+        caps = [float(rng.choice((80, 100, 120))) for _ in range(n_rails)]
+        used = [float(rng.choice((0, 0, 20))) for _ in range(n_rails)]
+        existing_clu = [u > 0 and rng.random() < 0.25 for u in used]
+        n_blk = rng.randint(1, 5)
+        lens, items, blocks, clr = [], [], [], set()
+        blk_clr = [False] * n_blk
+        for blk in range(n_blk):
+            for _ in range(rng.randint(1, 2)):
+                idx = len(lens)
+                items.append(idx)
+                blocks.append(blk)
+                lens.append(float(rng.choice((10, 20, 30, 40, 50))))
+                if rng.random() < 0.22:
+                    clr.add(idx)
+                    blk_clr[blk] = True
+
+        rail_spec = [(1, "M", c, u, clu)
+                     for c, u, clu in zip(caps, used, existing_clu)]
+        rails = Rails(rail_spec)
+        before = rails.snapshot()
+        blk_lens = [sum(lens[idx] for idx, b in zip(items, blocks) if b == blk)
+                    for blk in range(n_blk)]
+        expected = brute_force_clearance(blk_lens, blk_clr, rails)
+        plan, hit = try_plan_blocks(
+            rails, lens, 1, "M", items, blocks, Budget(), clr=clr)
+        if hit:
+            hit_limit += 1
+        got = plan is not None
+        if rails.snapshot() != before:
+            dirty += 1
+        if got != expected:
+            mismatch += 1
+        if got:
+            placed_ok += 1
+        else:
+            placed_no += 1
+
+    check(f"Рандом CLU22 ({trials} задач): совпадение с брутфорсом",
+          mismatch == 0, f"расхождений {mismatch}")
+    check(f"Рандом CLU22 ({trials} задач): без изменения реек",
+          dirty == 0, f"грязных {dirty}")
+    check(f"Рандом CLU22 ({trials} задач): без лимита узлов",
+          hit_limit == 0, f"достигли лимита {hit_limit}")
+    check(f"Рандом CLU22 ({trials} задач): есть укладки и отказы",
+          placed_ok > 0 and placed_no > 0,
+          f"укладок {placed_ok}, отказов {placed_no}")
+
+
 def main():
     scenario_p410_bundles()
     scenario_dio_seven_of_eight()
@@ -1006,6 +1085,9 @@ def main():
                used_pool=(0, 0, 23), widths=(13, 23, 35, 67, 100, 110, 157, 164),
                max_blk=8, max_per_blk=2, label="Неровные ширины:")
     print(f"     (время прогона {time.perf_counter() - t1:.2f} s)")
+    t2 = time.perf_counter()
+    randomized_clu22()
+    print(f"     (время прогона {time.perf_counter() - t2:.2f} s)")
     if FAIL:
         print(f"\nрасхождений: {len(FAIL)}")
         return 1
