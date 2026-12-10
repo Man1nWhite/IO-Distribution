@@ -3,14 +3,16 @@
 """Исполнимая спецификация укладчика реек (`TryPlanBlocks` и компания).
 
 Зеркало планировщика из `Module1.bas`: `TryPlanBlocks`, `SearchBlocks`
-(включая отсечение симметрии одинаковых по ширине блоков и дедупликацию
-реек с равным свободным местом), `TryPlaceGroupInCab`,
+(включая отсечение симметрии равных по ширине и CLU22-статусу блоков и
+дедупликацию реек с равным свободным местом и rail-budget весом), `TryPlaceGroupInCab`,
 `TryPlacePartialSplit` (фазы 1 и 2; фаза 2 начинает со второго блока — её
 первый вариант повторял бы первый вариант фазы 1), `CommitPlan` и
 `РазместитьСвязкуНаСвободнойРейке` (этап 1.1, шкаф P410). Порядок обхода,
 сортировка блоков по убыванию и выбор реек повторяют VBA; размещение
 фиксируется только после успешной укладки всей группы (как `CommitPlan`),
-неудачная попытка состояние реек не меняет.
+неудачная попытка состояние реек не меняет. Rail-budget CLU22 повторяет VBA:
+обычная занятая рейка стоит 1, рейка с одним или несколькими CLU22 — 2,
+на шкаф разрешено 4; обычные модули могут занять остаток специальной рейки.
 
 Сквозной бюджет узлов: один счётчик `Budget` на попытку
 `try_place_group_in_cab` — общий для целых блоков, мягкого дробления и
@@ -39,6 +41,7 @@ import time
 EPS = 0.0001            # PLAN_EPS
 NODE_LIMIT = 300000     # PLAN_NODE_LIMIT
 SEARCH_BLOCK_LIMIT = 120  # PLAN_SEARCH_BLOCK_LIMIT
+RAIL_BUDGET = 4          # CLU22_RAIL_BUDGET
 
 
 class Budget:
@@ -67,6 +70,8 @@ class Rails:
         self.used = [float(s[3]) if len(s) > 3 else 0.0 for s in spec]
         self.base = list(self.used)  # занято до нас: в used, но не в elems
         self.elems = [[] for _ in spec]
+        self.clu22_items = set()   # индексы экземпляров AIO.2.32 с CLU22
+        self.clu22_rails = [False] * len(spec)
 
     def __len__(self):
         return len(self.cap)
@@ -85,8 +90,12 @@ class Rails:
 # ---------------------------------------------------------------------------
 
 def search_blocks(level, n_blk, order, blk_len, rail_ids, free_cap,
-                  plan, budget, hit):
-    """Рекурсивный перебор; hit — список из одного bool (ByRef в VBA)."""
+                  plan, budget, hit, rails, cab_id, items, blocks):
+    """Рекурсивный перебор; hit — список из одного bool (ByRef в VBA).
+
+    Блоки равной длины отсортированы по рейкам только при одинаковом CLU22
+    статусе — специальный и обычный блоки не симметричны для rail-budget.
+    """
     if hit[0]:
         return False
     budget.nodes += 1
@@ -94,12 +103,17 @@ def search_blocks(level, n_blk, order, blk_len, rail_ids, free_cap,
         hit[0] = True
         return False
     if level > n_blk:
-        return True
+        return rail_budget_ok(rails, cab_id, items, blocks, plan)
     blk = order[level - 1]
     start = 0
     if level > 1:
         prev = order[level - 2]
-        if abs(blk_len[blk] - blk_len[prev]) <= EPS:
+        same_special = any(idx in rails.clu22_items
+                           for idx, block in zip(items, blocks) if block == blk)
+        prev_special = any(idx in rails.clu22_items
+                           for idx, block in zip(items, blocks) if block == prev)
+        if (abs(blk_len[blk] - blk_len[prev]) <= EPS and
+                same_special == prev_special):
             for i, rid in enumerate(rail_ids):
                 if rid == plan[prev]:
                     start = i
@@ -107,19 +121,41 @@ def search_blocks(level, n_blk, order, blk_len, rail_ids, free_cap,
     seen_free = []
     for i in range(start, len(rail_ids)):
         if free_cap[i] + EPS >= blk_len[blk]:
-            if any(abs(free_cap[i] - f) <= EPS for f in seen_free):
+            rail_weight = rail_budget_weight(
+                rails, rail_ids[i], items, blocks, plan)
+            if any(abs(free_cap[i] - f) <= EPS and rail_weight == w
+                   for f, w in seen_free):
                 continue
-            seen_free.append(free_cap[i])
+            seen_free.append((free_cap[i], rail_weight))
             free_cap[i] -= blk_len[blk]
             plan[blk] = rail_ids[i]
             if search_blocks(level + 1, n_blk, order, blk_len, rail_ids,
-                             free_cap, plan, budget, hit):
+                             free_cap, plan, budget, hit, rails, cab_id,
+                             items, blocks):
                 return True
             plan[blk] = -1
             free_cap[i] += blk_len[blk]
             if hit[0]:
                 return False
     return False
+
+
+def rail_budget_weight(rails, rid, items, blocks, plan):
+    """Cost of one rail in the current partial or complete plan: 0, 1, or 2."""
+    active = rails.used[rid] > 0
+    special = rails.clu22_rails[rid]
+    for idx, blk in zip(items, blocks):
+        if plan.get(blk) == rid:
+            active = True
+            special = special or idx in rails.clu22_items
+    return int(active) + int(special)
+
+
+def rail_budget_ok(rails, cab_id, items, blocks, plan):
+    """Rail budget: ordinary used rail = 1, CLU22 rail = 2; limit is 4/cab."""
+    rail_ids = [i for i in range(len(rails)) if rails.cab[i] == cab_id]
+    return sum(rail_budget_weight(rails, rid, items, blocks, plan)
+               for rid in rail_ids) <= RAIL_BUDGET
 
 
 def try_plan_blocks(rails, lens, cab_id, kind, items, blocks, budget):
@@ -146,7 +182,9 @@ def try_plan_blocks(rails, lens, cab_id, kind, items, blocks, budget):
         if waste >= -EPS and waste < best_waste:
             best, best_waste = i, waste
     if best >= 0:
-        return {b: rail_ids[best] for b in range(n_blk)}, False
+        one_rail = {b: rail_ids[best] for b in range(n_blk)}
+        if rail_budget_ok(rails, cab_id, items, blocks, one_rail):
+            return one_rail, False
 
     if any(bl > max(free_cap) + EPS for bl in blk_len):
         return None, False
@@ -169,6 +207,8 @@ def try_plan_blocks(rails, lens, cab_id, kind, items, blocks, budget):
             break
         plan[blk] = rail_ids[best]
         free_greedy[best] -= blk_len[blk]
+    if greedy_ok and not rail_budget_ok(rails, cab_id, items, blocks, plan):
+        greedy_ok = False
     if greedy_ok:
         return plan, False
 
@@ -179,7 +219,7 @@ def try_plan_blocks(rails, lens, cab_id, kind, items, blocks, budget):
     hit = [False]
     plan = {b: -1 for b in range(n_blk)}
     if search_blocks(1, n_blk, order, blk_len, rail_ids, list(free_cap),
-                     plan, budget, hit):
+                     plan, budget, hit, rails, cab_id, items, blocks):
         return plan, False
     return None, hit[0]
 
@@ -190,6 +230,8 @@ def commit_plan(rails, lens, placed_rail, items, blocks, plan):
         ri = plan[blk]
         rails.used[ri] += lens[idx]
         rails.elems[ri].append(idx)
+        if idx in rails.clu22_items:
+            rails.clu22_rails[ri] = True
         placed_rail[idx] = ri
 
 
@@ -300,6 +342,8 @@ def place_bundle_on_free_rail(rails, lens, placed_rail, cab_id, kind, items):
     for idx in items:
         rails.used[best] += lens[idx]
         rails.elems[best].append(idx)
+        if idx in rails.clu22_items:
+            rails.clu22_rails[best] = True
         placed_rail[idx] = best
     return True
 
@@ -347,6 +391,13 @@ def brute_force(lengths, caps):
 def check_invariants(name, rails, lens, placed_rail, groups_cabs):
     """groups_cabs: список (элементы связки/группы, cab). -> список проблем."""
     problems = []
+    for cab_id in sorted(set(rails.cab)):
+        cab_ids = [i for i in range(len(rails)) if rails.cab[i] == cab_id]
+        weight = sum(int(rails.used[i] > 0) + int(rails.clu22_rails[i])
+                     for i in cab_ids)
+        if weight > RAIL_BUDGET:
+            problems.append(f"{name}: шкаф {cab_id}: rail-budget {weight} "
+                            f"> {RAIL_BUDGET}")
     for i in range(len(rails)):
         if rails.used[i] > rails.cap[i] + EPS * (len(rails.elems[i]) + 1):
             problems.append(f"{name}: рейка {i} переполнена "
@@ -395,6 +446,90 @@ def intact_bundles(blocks, items, placed_rail, skip=()):
 # ---------------------------------------------------------------------------
 # Канонические сценарии.
 # ---------------------------------------------------------------------------
+
+def scenario_clu22_rail_budget():
+    """CLU22 rail costs two of the fixed four per-cabinet rail units."""
+    # A CLU22 and ordinary module share one rail; two further ordinary rails
+    # fit (1 special + 2 ordinary = budget 4).
+    rails = Rails([(1, "M", 400)] * 6)
+    rails.clu22_items.add(0)
+    lens = [100.0, 200.0, 400.0, 400.0]
+    placed = {}
+    first = try_place_group_in_cab(rails, lens, placed, 1, "M", [0], [0])
+    check("CLU22: special module placed", first["ok"])
+    shared = try_place_group_in_cab(rails, lens, placed, 1, "M", [1], [0])
+    check("CLU22: ordinary module shares remaining rail space",
+          shared["ok"] and placed[1] == placed[0])
+    second = try_place_group_in_cab(rails, lens, placed, 1, "M", [2], [0])
+    third = try_place_group_in_cab(rails, lens, placed, 1, "M", [3], [0])
+    check("CLU22: one special rail permits two other rails",
+          second["ok"] and third["ok"] and
+          len({placed[0], placed[2], placed[3]}) == 3)
+
+    # A fourth active rail would exceed 1 special + 3 ordinary = 5.
+    idx = len(lens)
+    lens.append(150.0)
+    # Existing ordinary rails are full and the CLU22 rail has only 100 mm free.
+    plan, hit = try_plan_blocks(rails, lens, 1, "M", [idx], [0], Budget())
+    check("CLU22: fourth ordinary-only rail rejected", plan is None and not hit)
+
+    # Two special rails consume all four units; ordinary modules can still
+    # share them, but cannot activate a third physical rail.
+    rails2 = Rails([(2, "M", 500)] * 4)
+    rails2.clu22_items.update({0, 1})
+    lens2 = [400.0, 400.0, 100.0, 100.0, 50.0]
+    placed2 = {}
+    first2 = try_place_group_in_cab(rails2, lens2, placed2, 2, "M", [0], [0])
+    second2 = try_place_group_in_cab(rails2, lens2, placed2, 2, "M", [1], [0])
+    check("CLU22: two special rails placed", first2["ok"] and second2["ok"] and
+          placed2[0] != placed2[1])
+    share_a = try_place_group_in_cab(rails2, lens2, placed2, 2, "M", [2], [0])
+    share_b = try_place_group_in_cab(rails2, lens2, placed2, 2, "M", [3], [0])
+    check("CLU22: ordinary modules share special rails",
+          share_a["ok"] and share_b["ok"] and
+          placed2[2] in {placed2[0], placed2[1]} and
+          placed2[3] in {placed2[0], placed2[1]})
+    idx2 = 4
+    plan2, hit2 = try_plan_blocks(rails2, lens2, 2, "M", [idx2], [0], Budget())
+    check("CLU22: two special rails leave no third rail allowance",
+          plan2 is None and not hit2)
+
+    # Cabinet budget is local: a second cabinet starts with its own allowance.
+    rails3 = Rails([(1, "M", 100)] * 8)
+    rails3.cab[4:] = [2] * 4
+    rails3.clu22_items.add(0)
+    placed3 = {}
+    lens3 = [100.0] * 8
+    c1_special = try_place_group_in_cab(rails3, lens3, placed3, 1, "M",
+                                        [0], [0])
+    c1_ordinary = [try_place_group_in_cab(rails3, lens3, placed3, 1, "M",
+                                          [idx], [0])
+                   for idx in (1, 2)]
+    c1_over = try_place_group_in_cab(rails3, lens3, placed3, 1, "M",
+                                     [3], [0])
+    c2_ordinary = [try_place_group_in_cab(rails3, lens3, placed3, 2, "M",
+                                          [idx], [0])
+                   for idx in range(4, 8)]
+    check("CLU22: rail budget is per cabinet",
+          c1_special["ok"] and all(x["ok"] for x in c1_ordinary) and
+          not c1_over["ok"] and all(x["ok"] for x in c2_ordinary))
+
+    # Multiple CLU22 modules on the same physical rail count as one special rail.
+    rails4 = Rails([(3, "M", 500)] * 4)
+    rails4.clu22_items.update({0, 1})
+    placed4 = {}
+    lens4 = [100.0, 100.0, 200.0]
+    same = try_place_group_in_cab(rails4, lens4, placed4, 3, "M",
+                                  [0, 1], [0, 0])
+    ordinary_a = try_place_group_in_cab(rails4, lens4, placed4, 3, "M",
+                                        [2], [0])
+    check("CLU22: multiple special modules on one rail count once",
+          same["ok"] and placed4[0] == placed4[1] and
+          ordinary_a["ok"] and placed4[2] == placed4[0])
+    check("CLU22: special scenarios satisfy invariants",
+          not check_invariants("CLU22", rails, lens, placed, []) and
+          not check_invariants("CLU22 x2", rails2, lens2, placed2, []))
+
 
 def scenario_p410_bundles():
     """4 KDI + 4 KDO в шкафу P410: связки целы, раскладка F/F/B/B = 1/1/3/3."""
@@ -636,6 +771,7 @@ def randomized(trials=600, seed=20261015, caps_pool=(80, 100, 120),
 
 
 def main():
+    scenario_clu22_rail_budget()
     scenario_p410_bundles()
     scenario_dio_seven_of_eight()
     scenario_bundle_wider_than_rail()

@@ -161,6 +161,15 @@ SPEC = {
     },
     "rows_order": [27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37,
                    47, 49, 50, 51, 52, 53, 54, 55],
+    "rail_budget": {
+        "base": 4,
+        "special_rows": [28, 29],
+        "special_name_token": "CLU22",
+        "special_rail_weight": 2,
+        "desc": ("лимит на шкаф: обычная занятая рейка стоит 1, "
+                 "рейка с одним или несколькими CLU22 стоит 2; "
+                 "свободное место этой рейки доступно обычным модулям"),
+    },
     "rows_mux": [47],
     "rows_separate": [34, 35, 36, 37, 49, 50, 51, 52, 53, 54, 55],
     "module_capacities": {
@@ -668,6 +677,17 @@ def row48_hits(text):
 def check_model(text):
     check("ROWS_MUX == \"47\" (строка 48 удалена)",
           bas_string_const("ROWS_MUX"), "47")
+    rail = SPEC["rail_budget"]
+    check("CLU22_RAIL_BUDGET == 4 (фиксированный базовый лимит на шкаф)",
+          bas_const("CLU22_RAIL_BUDGET"), str(rail["base"]))
+    check("CLU22 recognition: строки 28/29 + имя CLU22",
+          bool(re.search(
+              r"mIsCLU22\(idx\) = \(r = 28 Or r = 29\) And _\r\n"
+              r"\s*\(InStr\(1, nm, \"CLU22\", vbTextCompare\) > 0\)",
+              text)), True)
+    check("CLU22 planner: rail budget helper checks weighted occupied rails",
+          "ПланВписываетсяВБюджетРеек" in text and
+          "БюджетРейкиПослеДобавления" in text, True)
 
     want_sep = ",".join(str(r) for r in SPEC["rows_separate"])
     check("ROWS_SEPARATE == SPEC: строки 47 и 48 не входят в ROWS_SEPARATE",
@@ -773,6 +793,7 @@ def check_numbers():
         ("PLAN_EPS", PLAN_SPEC, "EPS"),
         ("PLAN_NODE_LIMIT", PLAN_SPEC, "NODE_LIMIT"),
         ("PLAN_SEARCH_BLOCK_LIMIT", PLAN_SPEC, "SEARCH_BLOCK_LIMIT"),
+        ("CLU22_RAIL_BUDGET", PLAN_SPEC, "RAIL_BUDGET"),
         ("MAX_LONG", PARSE_SPEC, "MAX_LONG"),
         ("PLAN_EPS", PARSE_SPEC, "PLAN_EPS"),
     ]

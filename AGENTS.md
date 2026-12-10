@@ -31,7 +31,9 @@
   без Excel (листы и значения не меняются, кэш компиляции сбрасывается).
 * Правило зеркал: меняешь `Module1.bas` — тем же коммитом обнови
   `tools/*-spec.py`, `tools/domain-spec.py` (SPEC-модель строк) и
-  `README.md`; иначе `tools/domain-spec.py` упадёт. Механические фрагменты
+  `README.md`; иначе `tools/domain-spec.py` упадёт. Алгоритм rail-budget
+  зеркалится в `tools/plan-spec.py`, модель CLU22 — в `tools/domain-spec.py`.
+  Механические фрагменты
       README («Запасные ширины», диапазон `defRows`) перегенерирует
       `python3 tools/domain-spec.py --sync` — строго идемпотентен; заодно
       `--sync` обновляет книгу (вызывает `tools/check-example.py --sync`,
