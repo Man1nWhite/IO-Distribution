@@ -19,6 +19,9 @@
       * P0-1 регрессионный guard: в общем пуле oldAI считают только по проходу 2
         (строка 51: барьеры mIsBar+FAM_AI+DIR_AI), с ограничением mCapAI,
         «Or mIsMux» нет;
+      * rail-budget CLU22: точные модели из SPEC, отдельный rail-equivalent
+        на занятую CLU22-рейку, проверка per-cabinet и приоритет до P410/DIO/
+        обычных аналогов; сценарии и рандомизированная сверка — plan-spec.py;
       * реестр намеренного поведения X10_DOUBLING и B18_D18_SILENT:
         комментарии INTENTIONAL в коде на месте (не «чинить»);
       * ошибка 38 снята: vbObjectError + 38 в коде нет;
@@ -163,6 +166,18 @@ SPEC = {
                    47, 49, 50, 51, 52, 53, 54, 55],
     "rows_mux": [47],
     "rows_separate": [34, 35, 36, 37, 49, 50, 51, 52, 53, 54, 55],
+    "rail_constraints": {
+        "budget": "occupied rails + penalty * CLU22 rails <= D18",
+        "per_cabinet": True,
+        "limit_cell": "D18",
+        "clu22": {
+            "models": ["AIO.2.32/0.CLU22", "AIO.2.32/2.CLU22"],
+            "penalty": 1,
+            "priority": "place all CLU22 groups before ordinary modules",
+            "share_remaining_capacity": True,
+            "count": "distinct occupied rails per cabinet",
+        },
+    },
     "module_capacities": {
         # Service: категории «module AI»/«module AO», первая годная строка.
         "AIO.1.16/2": {"AI": 16, "AO": 2},
@@ -699,6 +714,57 @@ def check_model(text):
     check("ошибка 38 снята: vbObjectError + 38 отсутствует",
           "vbObjectError + 38" in text, False)
 
+    rail = SPEC["rail_constraints"]["clu22"]
+    rail_class = "|" + "|".join(rail["models"]) + "|"
+    check("RAIL_CLASS_CLU22 == SPEC (точные варианты AIO.2.32)",
+          bas_string_const("RAIL_CLASS_CLU22"), rail_class)
+    check("CLU22_RAIL_PENALTY == SPEC", bas_const("CLU22_RAIL_PENALTY"),
+          str(rail["penalty"]))
+    check("CLU22-класс назначается экземпляру по имени",
+          "mIsClu22(idx) = ЭтоCLU22(nm)" in text, True)
+    check("rail-budget SPEC: D18 отдельно для каждого шкафа",
+          (SPEC["rail_constraints"]["limit_cell"],
+           SPEC["rail_constraints"]["per_cabinet"]), ("D18", True))
+
+    budget_start = text.find("Private Function ДопустимБюджетРеек(")
+    budget_end = text.find("\nEnd Function", budget_start)
+    budget_code = (text[budget_start:budget_end]
+                   if budget_start >= 0 and budget_end >= 0 else "")
+    budget_code = budget_code.replace("\r\n", "\n")
+    rail_budget_ok = (
+        "If rCab(i) = cabId Then" in budget_code and
+        "If rUsed(i) > PLAN_EPS Then activeRails = activeRails + 1" in budget_code and
+        "If rClu22(i) Then clu22Rails = clu22Rails + 1" in budget_code and
+        "If rUsed(ri) <= PLAN_EPS Then activeRails = activeRails + 1" in budget_code and
+        "If addClu22 And Not rClu22(ri) Then" in budget_code and
+        bool(re.search(
+            r"activeRails\s*\+\s*clu22Rails\s*\*\s*CLU22_RAIL_PENALTY\s*"
+            r"<=\s*gRailsTotal", budget_code)))
+    check("VBA counts active rails + one penalty per distinct CLU22 rail",
+          rail_budget_ok, True)
+    final_budget_guard = bool(re.search(
+        r"activeRails\s*\+\s*clu22Rails\s*\*\s*CLU22_RAIL_PENALTY\s*>\s*_?\s*"
+        r"gRailsTotal\s+Then[\s\S]*?vbObjectError \+ 84", text))
+    check("финальная проверка rail-budget (код 84)", final_budget_guard, True)
+    check("CLU22-модуль отмечает занятую рейку",
+          "If mIsClu22(idx) Then rClu22(ri) = True" in text, True)
+
+    main_start = text.find("Public Sub СоздатьКонфигуратор")
+    main_end = text.find("\nEnd Sub", main_start)
+    main = text[main_start:main_end] if main_start >= 0 and main_end >= 0 else ""
+
+    def call_position(name):
+        match = re.search(r"(?m)^[ \t]*" + re.escape(name) + r"(?=\s|$)", main)
+        return match.start() if match else -1
+
+    special_pos = call_position("РазместитьCLU22Модули")
+    later_positions = [call_position(name) for name in (
+        "ЗакрепитьРелеЗаКонтроллером", "РазместитьГруппуDIO",
+        "РазместитьАналоговуюГруппу", "РазместитьОдиночный")]
+    check("CLU22 размещается до P410, DIO, обычных аналогов и одиночных",
+          special_pos >= 0 and all(pos > special_pos for pos in later_positions),
+          True)
+
     pat_p0 = (r"countOld = \(mIsBar\(i\) And mFam\(i\) = FAM_AI And _\r\n"
               r"\s+mAnDir\(i\) = DIR_AI\)")
     check("P0-1: oldAI считает только барьеры прохода 2 "
@@ -773,6 +839,7 @@ def check_numbers():
         ("PLAN_EPS", PLAN_SPEC, "EPS"),
         ("PLAN_NODE_LIMIT", PLAN_SPEC, "NODE_LIMIT"),
         ("PLAN_SEARCH_BLOCK_LIMIT", PLAN_SPEC, "SEARCH_BLOCK_LIMIT"),
+        ("CLU22_RAIL_PENALTY", PLAN_SPEC, "CLU22_RAIL_PENALTY"),
         ("MAX_LONG", PARSE_SPEC, "MAX_LONG"),
         ("PLAN_EPS", PARSE_SPEC, "PLAN_EPS"),
     ]
@@ -1553,6 +1620,8 @@ def cmd_dump(fmt):
         "defLensFallback": bas_array("defLensFallback"),
         "ROWS_MUX": bas_string_const("ROWS_MUX"),
         "ROWS_SEPARATE": bas_string_const("ROWS_SEPARATE"),
+        "RAIL_CLASS_CLU22": bas_string_const("RAIL_CLASS_CLU22"),
+        "CLU22_RAIL_PENALTY": bas_const("CLU22_RAIL_PENALTY"),
         "error_codes": sorted({int(n)
                                for n in re.findall(r"vbObjectError \+ (\d+)",
                                                    text)}),

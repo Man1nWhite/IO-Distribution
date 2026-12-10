@@ -18,13 +18,16 @@
 живёт в `TryPlaceGroupInCab` и пробрасывается ByRef).
 
 Это НЕ тест VBA (Excel/VBE здесь нет), а канон поведения планировщика:
-канонические сценарии, проверка инвариантов (нет переполнения рейки, все
-элементы размещены, связка не рвётся между шкафами) и рандомизированные
+канонические сценарии, проверка инвариантов (нет переполнения рейки,
+rail-budget CLU22 соблюдён, все элементы размещены, связка не рвётся между
+шкафами) и рандомизированные
 прогоны с фиксированным seed со сверкой с брутфорсом на малых задачах.
-Прогонов два: круглые ширины (равные остатки реек — проверка дедупликации
-в SearchBlocks) и настоящие ширины модулей (13, 23, 157, …). Каждый
-прогон проверяет и то, что он не выродился: лимит перебора не достигнут
-(иначе сравнивать с брутфорсом нечего) и есть как укладки, так и отказы.
+Два общих прогона проверяют круглые ширины (равные остатки реек — проверка
+дедупликации в SearchBlocks) и настоящие ширины модулей (13, 23, 157, …).
+Отдельный прогон из 300 задач проверяет rail-budget CLU22, в том числе уже
+занятые спецрейки и обычные блоки. Общие прогоны проверяют и то, что они не
+выродились: лимит перебора не достигнут (иначе сравнивать с брутфорсом
+нечего) и есть как укладки, так и отказы.
 
 МЕНЯЕШЬ АЛГОРИТМ В VBA — МЕНЯЙ ЭТОТ ФАЙЛ. Автоматической сверки нет:
 зеркало переводится из VBA вручную, расхождение смотрит человек.
@@ -39,6 +42,7 @@ import time
 EPS = 0.0001            # PLAN_EPS
 NODE_LIMIT = 300000     # PLAN_NODE_LIMIT
 SEARCH_BLOCK_LIMIT = 120  # PLAN_SEARCH_BLOCK_LIMIT
+CLU22_RAIL_PENALTY = 1  # один rail-equivalent на занятую CLU22-рейку
 
 
 class Budget:
@@ -58,7 +62,7 @@ class Budget:
 
 
 class Rails:
-    """Состояние реек: (cab, kind, cap, used, список элементов)."""
+    """Рейки: (cab, kind, cap, used[, CLU22]); индекс элемента — индекс рейки."""
 
     def __init__(self, spec):
         self.cab = [s[0] for s in spec]
@@ -66,17 +70,33 @@ class Rails:
         self.cap = [float(s[2]) for s in spec]
         self.used = [float(s[3]) if len(s) > 3 else 0.0 for s in spec]
         self.base = list(self.used)  # занято до нас: в used, но не в elems
+        self.clu22 = [bool(s[4]) if len(s) > 4 else False for s in spec]
         self.elems = [[] for _ in spec]
 
     def __len__(self):
         return len(self.cap)
 
     def snapshot(self):
-        return (list(self.used), [list(e) for e in self.elems])
+        return (list(self.used), list(self.clu22), [list(e) for e in self.elems])
 
     def cab_rails(self, cab_id, kind):
         return [i for i in range(len(self))
                 if self.cab[i] == cab_id and self.kind[i] == kind]
+
+
+def _rail_state(rails, rail_ids):
+    active = [rails.used[i] > EPS for i in rail_ids]
+    special = [rails.clu22[i] for i in rail_ids]
+    return active, special, sum(active), sum(special)
+
+
+def _budget_step(active_count, special_count, is_active, is_special,
+                 add_special, rail_limit):
+    """Состояние после добавления блока; CLU22-рейка стоит на слот дороже."""
+    next_active = active_count + (not is_active)
+    next_special = special_count + (add_special and not is_special)
+    ok = next_active + next_special * CLU22_RAIL_PENALTY <= rail_limit
+    return ok, next_active, next_special
 
 
 # ---------------------------------------------------------------------------
@@ -85,8 +105,9 @@ class Rails:
 # ---------------------------------------------------------------------------
 
 def search_blocks(level, n_blk, order, blk_len, rail_ids, free_cap,
-                  plan, budget, hit):
-    """Рекурсивный перебор; hit — список из одного bool (ByRef в VBA)."""
+                  block_special, rail_active, rail_special, active_count,
+                  special_count, rail_limit, plan, budget, hit):
+    """Рекурсивный перебор; состояние rail-budget откатывается при отказе."""
     if hit[0]:
         return False
     budget.nodes += 1
@@ -99,51 +120,83 @@ def search_blocks(level, n_blk, order, blk_len, rail_ids, free_cap,
     start = 0
     if level > 1:
         prev = order[level - 2]
-        if abs(blk_len[blk] - blk_len[prev]) <= EPS:
+        if (abs(blk_len[blk] - blk_len[prev]) <= EPS and
+                block_special[blk] == block_special[prev]):
             for i, rid in enumerate(rail_ids):
                 if rid == plan[prev]:
                     start = i
                     break
-    seen_free = []
+    seen = []
     for i in range(start, len(rail_ids)):
-        if free_cap[i] + EPS >= blk_len[blk]:
-            if any(abs(free_cap[i] - f) <= EPS for f in seen_free):
-                continue
-            seen_free.append(free_cap[i])
-            free_cap[i] -= blk_len[blk]
-            plan[blk] = rail_ids[i]
-            if search_blocks(level + 1, n_blk, order, blk_len, rail_ids,
-                             free_cap, plan, budget, hit):
-                return True
-            plan[blk] = -1
-            free_cap[i] += blk_len[blk]
-            if hit[0]:
-                return False
+        if free_cap[i] + EPS < blk_len[blk]:
+            continue
+        ok, next_active, next_special = _budget_step(
+            active_count, special_count, rail_active[i], rail_special[i],
+            block_special[blk], rail_limit)
+        if not ok:
+            continue
+        if any(abs(free_cap[i] - free) <= EPS and
+               rail_active[i] == was_active and
+               rail_special[i] == was_special
+               for free, was_active, was_special in seen):
+            continue
+        seen.append((free_cap[i], rail_active[i], rail_special[i]))
+        was_active = rail_active[i]
+        was_special = rail_special[i]
+        free_cap[i] -= blk_len[blk]
+        rail_active[i] = True
+        if block_special[blk]:
+            rail_special[i] = True
+        plan[blk] = rail_ids[i]
+        if search_blocks(level + 1, n_blk, order, blk_len, rail_ids,
+                         free_cap, block_special, rail_active, rail_special,
+                         next_active, next_special, rail_limit, plan, budget,
+                         hit):
+            return True
+        plan[blk] = -1
+        free_cap[i] += blk_len[blk]
+        rail_active[i] = was_active
+        rail_special[i] = was_special
+        if hit[0]:
+            return False
     return False
 
 
-def try_plan_blocks(rails, lens, cab_id, kind, items, blocks, budget):
-    """(plan|None, hit_limit). items/blocks — параллельные списки элементов."""
+def try_plan_blocks(rails, lens, cab_id, kind, items, blocks, budget,
+                    special_items=()):
+    """(plan|None, hit_limit); special_items — CLU22-модули по индексам."""
     budget.plan_calls += 1
     budget.variants.append(tuple(blocks))
+    special_items = set(special_items or ())
     n_blk = max(blocks) + 1 if blocks else 0
     blk_len = [0.0] * n_blk
+    block_special = [False] * n_blk
     total = 0.0
     for idx, blk in zip(items, blocks):
         blk_len[blk] += lens[idx]
         total += lens[idx]
+        if idx in special_items:
+            block_special[blk] = True
     rail_ids = rails.cab_rails(cab_id, kind)
     if not rail_ids:
         return None, False
     free_cap = [max(0.0, rails.cap[i] - rails.used[i]) for i in rail_ids]
+    rail_active, rail_special, active_count, special_count = \
+        _rail_state(rails, rail_ids)
+    rail_limit = len(rail_ids)
     if total > sum(free_cap) + EPS:
         return None, False
 
-    # Приоритет — вся группа на одной рейке (наименьший остаток).
+    # Приоритет — вся группа на одной рейке (наименьший остаток),
+    # если при этом не нарушается rail-budget.
     best, best_waste = -1, 1e30
+    group_special = any(block_special)
     for i in range(len(rail_ids)):
         waste = free_cap[i] - total
-        if waste >= -EPS and waste < best_waste:
+        ok, _active, _special = _budget_step(
+            active_count, special_count, rail_active[i], rail_special[i],
+            group_special, rail_limit)
+        if ok and waste >= -EPS and waste < best_waste:
             best, best_waste = i, waste
     if best >= 0:
         return {b: rail_ids[best] for b in range(n_blk)}, False
@@ -154,21 +207,35 @@ def try_plan_blocks(rails, lens, cab_id, kind, items, blocks, budget):
     # Сортировка блоков по убыванию длины (устойчивая, как в VBA).
     order = sorted(range(n_blk), key=lambda b: -blk_len[b])
 
-    # Best-fit decreasing.
+    # Best-fit decreasing с учётом дополнительных rail-equivalents.
     plan = {}
     free_greedy = list(free_cap)
+    trial_active = list(rail_active)
+    trial_special = list(rail_special)
+    used_after = active_count
+    special_after = special_count
     greedy_ok = True
     for blk in order:
         best, best_waste = -1, 1e30
+        best_active = used_after
+        best_special = special_after
         for i in range(len(rail_ids)):
             waste = free_greedy[i] - blk_len[blk]
-            if waste >= -EPS and waste < best_waste:
+            ok, next_active, next_special = _budget_step(
+                used_after, special_after, trial_active[i], trial_special[i],
+                block_special[blk], rail_limit)
+            if ok and waste >= -EPS and waste < best_waste:
                 best, best_waste = i, waste
+                best_active, best_special = next_active, next_special
         if best < 0:
             greedy_ok = False
             break
         plan[blk] = rail_ids[best]
         free_greedy[best] -= blk_len[blk]
+        trial_active[best] = True
+        if block_special[blk]:
+            trial_special[best] = True
+        used_after, special_after = best_active, best_special
     if greedy_ok:
         return plan, False
 
@@ -179,23 +246,30 @@ def try_plan_blocks(rails, lens, cab_id, kind, items, blocks, budget):
     hit = [False]
     plan = {b: -1 for b in range(n_blk)}
     if search_blocks(1, n_blk, order, blk_len, rail_ids, list(free_cap),
-                     plan, budget, hit):
+                     block_special, list(rail_active), list(rail_special),
+                     active_count, special_count, rail_limit, plan, budget,
+                     hit):
         return plan, False
     return None, hit[0]
 
 
-def commit_plan(rails, lens, placed_rail, items, blocks, plan):
-    """Зеркало CommitPlan: размещает все элементы по плану блоков."""
+def commit_plan(rails, lens, placed_rail, items, blocks, plan,
+                special_items=()):
+    """Зеркало CommitPlan: размещает элементы и отмечает CLU22-рейки."""
+    special_items = set(special_items or ())
     for idx, blk in zip(items, blocks):
         ri = plan[blk]
         rails.used[ri] += lens[idx]
         rails.elems[ri].append(idx)
+        if idx in special_items:
+            rails.clu22[ri] = True
         placed_rail[idx] = ri
 
 
 def try_place_partial_split(rails, lens, placed_rail, cab_id, kind,
-                            items, blocks, budget):
+                            items, blocks, budget, special_items=()):
     """Мягкое дробление. (ok, hit_limit); размещает только при успехе."""
+    special_items = set(special_items or ())
     n_blk = max(blocks) + 1
     if n_blk < 2:
         return False, False
@@ -221,9 +295,7 @@ def try_place_partial_split(rails, lens, placed_rail, cab_id, kind,
                 done = [False] * n_blk
             done[best] = True
 
-            # Фаза 2, шаг 1 — тот же вариант, что шаг 1 фазы 1 (раздроблен
-            # только самый широкий блок). Повтор тратит сквозной бюджет
-            # узлов, не меняя исход: фаза 2 начинается со второго блока.
+            # Фаза 2, шаг 1 повторил бы первый вариант фазы 1.
             if phase == 2 and n_try == 0:
                 continue
 
@@ -242,11 +314,12 @@ def try_place_partial_split(rails, lens, placed_rail, cab_id, kind,
                 else:
                     part.append(blk_map[blk])
             if part_n >= len(items):
-                break  # целых блоков не осталось — штатный фоллбэк
+                break
             plan, hit = try_plan_blocks(rails, lens, cab_id, kind,
-                                        items, part, budget)
+                                        items, part, budget, special_items)
             if plan is not None:
-                commit_plan(rails, lens, placed_rail, items, part, plan)
+                commit_plan(rails, lens, placed_rail, items, part, plan,
+                            special_items)
                 return True, False
             if hit:
                 return False, True
@@ -254,14 +327,16 @@ def try_place_partial_split(rails, lens, placed_rail, cab_id, kind,
 
 
 def try_place_group_in_cab(rails, lens, placed_rail, cab_id, kind,
-                           items, blocks, budget=None):
-    """Попытка группы в один шкаф. -> dict(ok, was_split, hit_limit, nodes)."""
+                           items, blocks, budget=None, special_items=()):
+    """Попытка группы в один шкаф с rail-budget для CLU22."""
     if budget is None:
         budget = Budget()
+    special_items = set(special_items or ())
     plan, hit = try_plan_blocks(rails, lens, cab_id, kind,
-                                items, blocks, budget)
+                                items, blocks, budget, special_items)
     if plan is not None:
-        commit_plan(rails, lens, placed_rail, items, blocks, plan)
+        commit_plan(rails, lens, placed_rail, items, blocks, plan,
+                    special_items)
         return {"ok": True, "was_split": False, "hit_limit": False,
                 "nodes": budget.nodes}
     hit_limit = hit
@@ -269,16 +344,17 @@ def try_place_group_in_cab(rails, lens, placed_rail, cab_id, kind,
     if max(blocks) + 1 < len(items):
         ok, hit2 = try_place_partial_split(rails, lens, placed_rail,
                                            cab_id, kind, items, blocks,
-                                           budget)
+                                           budget, special_items)
         if ok:
             return {"ok": True, "was_split": True,
                     "hit_limit": hit_limit, "nodes": budget.nodes}
         hit_limit = hit_limit or hit2
         singles = list(range(len(items)))
         plan, hit = try_plan_blocks(rails, lens, cab_id, kind,
-                                    items, singles, budget)
+                                    items, singles, budget, special_items)
         if plan is not None:
-            commit_plan(rails, lens, placed_rail, items, singles, plan)
+            commit_plan(rails, lens, placed_rail, items, singles, plan,
+                        special_items)
             return {"ok": True, "was_split": True,
                     "hit_limit": hit_limit, "nodes": budget.nodes}
         hit_limit = hit_limit or hit
@@ -287,14 +363,19 @@ def try_place_group_in_cab(rails, lens, placed_rail, cab_id, kind,
 
 
 def place_bundle_on_free_rail(rails, lens, placed_rail, cab_id, kind, items):
-    """РазместитьСвязкуНаСвободнойРейке: связка целиком, рейка с максимумом
-    свободного места; нет такой — False и состояние не меняется."""
-    total = sum(lens[i] for i in items)
+    """Связка целиком на свободной рейке; учитывает rail-budget CLU22."""
+    rail_ids = rails.cab_rails(cab_id, kind)
+    active, special, active_count, special_count = _rail_state(rails, rail_ids)
+    rail_limit = len(rail_ids)
     best, best_free = -1, -1.0
-    for i in rails.cab_rails(cab_id, kind):
-        cur = max(0.0, rails.cap[i] - rails.used[i])
-        if cur + EPS >= total and cur > best_free:
-            best, best_free = i, cur
+    total_len = sum(lens[idx] for idx in items)
+    for local, ri in enumerate(rail_ids):
+        cur = max(0.0, rails.cap[ri] - rails.used[ri])
+        ok, _active, _special = _budget_step(
+            active_count, special_count, active[local], special[local], False,
+            rail_limit)
+        if ok and cur + EPS >= total_len and cur > best_free:
+            best, best_free = ri, cur
     if best < 0:
         return False
     for idx in items:
@@ -303,10 +384,6 @@ def place_bundle_on_free_rail(rails, lens, placed_rail, cab_id, kind, items):
         placed_rail[idx] = best
     return True
 
-
-# ---------------------------------------------------------------------------
-# Брутфорс (эталон на малых задачах) и инварианты.
-# ---------------------------------------------------------------------------
 
 def brute_force(lengths, caps):
     """Можно ли разложить неделимые куски lengths по рейкам caps.
@@ -344,6 +421,45 @@ def brute_force(lengths, caps):
     return go(0)
 
 
+def brute_force_rail_budget(block_lengths, block_special, free_caps,
+                            active, special, rail_limit):
+    """Брутфорс целых блоков с rail-budget (одна отдельная CLU22-рейка = +1)."""
+    order = sorted(range(len(block_lengths)),
+                   key=lambda b: -block_lengths[b])
+    free = list(free_caps)
+    active = list(active)
+    special = list(special)
+    active_count = sum(active)
+    special_count = sum(special)
+
+    def go(k, n_active, n_special):
+        if k == len(order):
+            return True
+        blk = order[k]
+        seen = set()
+        for i in range(len(free)):
+            state = (free[i], active[i], special[i])
+            if state in seen or free[i] + EPS < block_lengths[blk]:
+                continue
+            seen.add(state)
+            next_active = n_active + (not active[i])
+            next_special = n_special + (block_special[blk] and not special[i])
+            if next_active + next_special * CLU22_RAIL_PENALTY > rail_limit:
+                continue
+            old_active, old_special = active[i], special[i]
+            free[i] -= block_lengths[blk]
+            active[i] = True
+            if block_special[blk]:
+                special[i] = True
+            if go(k + 1, next_active, next_special):
+                return True
+            free[i] += block_lengths[blk]
+            active[i], special[i] = old_active, old_special
+        return False
+
+    return go(0, active_count, special_count)
+
+
 def check_invariants(name, rails, lens, placed_rail, groups_cabs):
     """groups_cabs: список (элементы связки/группы, cab). -> список проблем."""
     problems = []
@@ -355,6 +471,13 @@ def check_invariants(name, rails, lens, placed_rail, groups_cabs):
         if abs(s - (rails.used[i] - rails.base[i])) > \
                 EPS * (len(rails.elems[i]) + 1):
             problems.append(f"{name}: рейка {i}: used != сумме ширин")
+    for cab_id in sorted(set(rails.cab)):
+        ids = [i for i, c in enumerate(rails.cab) if c == cab_id]
+        active = sum(rails.used[i] > EPS for i in ids)
+        special = sum(rails.clu22[i] for i in ids)
+        if active + special * CLU22_RAIL_PENALTY > len(ids):
+            problems.append(f"{name}: шкаф {cab_id}: rail-budget "
+                            f"{active}+{special} > {len(ids)}")
     seen = set()
     for items, cab_id in groups_cabs:
         for idx in items:
@@ -477,6 +600,72 @@ def scenario_tight_cabinet():
     check("Тесный шкаф: не влезает — отказ без hit_limit",
           not res2["ok"] and not res2["hit_limit"])
     check("Тесный шкаф: состояние не изменено", rails2.snapshot() == before)
+
+
+
+def scenario_clu22_one_rail_and_leftovers():
+    """Одна CLU22-рейка оставляет бюджет трёх занятых реек; остаток делится."""
+    rails = Rails([(1, "M", 100)] * 4)
+    placed = {}
+    first = try_place_group_in_cab(rails, [20.0, 20.0], placed, 1, "M",
+                                   [0, 1], [0, 1], special_items={0, 1})
+    check("CLU22: две спецмодули сначала размещены на одной рейке", first["ok"])
+    special_rails = {placed[i] for i in (0, 1)}
+    check("CLU22: считаются затронутые рейки, не число модулей",
+          len(special_rails) == 1)
+
+    regular = try_place_group_in_cab(
+        rails, [20.0, 20.0, 60.0, 100.0, 100.0], placed, 1, "M",
+        [2, 3, 4], [0, 1, 2])
+    check("CLU22: обычные модули используют остаток после спецмодулей",
+          regular["ok"] and placed[2] in special_rails)
+    active = sum(rails.used[i] > EPS for i in range(len(rails)))
+    special = sum(rails.clu22)
+    check("CLU22: один спец-рейл даёт максимум три занятых рейки",
+          (active, special) == (3, 1), f"active={active}, special={special}")
+
+    before = rails.snapshot()
+    denied = try_place_group_in_cab(
+        rails, [20.0, 20.0, 60.0, 100.0, 100.0, 1.0], placed,
+        1, "M", [5], [0])
+    check("CLU22: четвёртая занятая рейка запрещена",
+          not denied["ok"] and rails.snapshot() == before)
+
+
+def scenario_clu22_two_rails_per_cabinet():
+    """Две CLU22-рейки ограничивают шкаф двумя занятыми рейками."""
+    rails = Rails([(1, "M", 100)] * 4 + [(2, "M", 100)] * 4)
+    placed = {}
+    for idx in range(2):
+        res = try_place_group_in_cab(rails, [60.0, 60.0], placed, 1, "M",
+                                     [idx], [0], special_items={idx})
+        check(f"CLU22: спецмодуль {idx + 1} помещён в шкаф 1", res["ok"])
+    special_rails = {placed[0], placed[1]}
+    check("CLU22: два спецмодуля требуют две физические рейки",
+          len(special_rails) == 2)
+
+    shared = try_place_group_in_cab(rails, [60.0, 60.0, 40.0, 40.0], placed,
+                                    1, "M", [2, 3], [0, 1])
+    check("CLU22: обычные модули могут заполнить остатки обеих спецреек",
+          shared["ok"] and placed[2] in special_rails and
+          placed[3] in special_rails)
+    active = sum(rails.used[i] > EPS for i in rails.cab_rails(1, "M"))
+    special = sum(rails.clu22[i] for i in rails.cab_rails(1, "M"))
+    check("CLU22: два спец-рейла дают максимум две занятые рейки",
+          (active, special) == (2, 2), f"active={active}, special={special}")
+
+    # Ограничение per-cabinet: соседний шкаф сохраняет свой полный бюджет.
+    other = try_place_group_in_cab(rails, [100.0] * 8, placed, 2, "M",
+                                   [4, 5, 6, 7], [0, 1, 2, 3])
+    check("CLU22: второй шкаф сохраняет независимый бюджет четырёх реек",
+          other["ok"] and len({placed[i] for i in (4, 5, 6, 7)}) == 4)
+
+    before = rails.snapshot()
+    denied = try_place_group_in_cab(
+        rails, [60.0, 60.0, 40.0, 40.0, 100.0, 100.0, 100.0, 100.0, 1.0],
+        placed, 1, "M", [8], [0])
+    check("CLU22: третья занятая рейка запрещена в шкафе 1",
+          not denied["ok"] and rails.snapshot() == before)
 
 
 def scenario_phase2_no_repeat():
@@ -635,14 +824,83 @@ def randomized(trials=600, seed=20261015, caps_pool=(80, 100, 120),
           f"пропущено из-за лимита перебора: {skipped_limit})")
 
 
+def randomized_clu22(trials=300, seed=20261210):
+    """Сверка TryPlanBlocks с брутфорсом при CLU22 и занятых rail-state."""
+    rng = random.Random(seed)
+    mismatch = dirty = bad_invariant = hit_limit = 0
+    placed_ok = placed_no = 0
+    for trial in range(trials):
+        n_rails = rng.randint(1, 4)
+        caps = [float(rng.choice((80, 100, 120))) for _ in range(n_rails)]
+        used = [float(rng.choice((0, 0, 20))) for _ in range(n_rails)]
+        existing_special = [u > 0 and rng.random() < 0.25 for u in used]
+        n_blk = rng.randint(1, 5)
+        lens, items, blocks, special_items = [], [], [], set()
+        block_special = [False] * n_blk
+        for blk in range(n_blk):
+            for _ in range(rng.randint(1, 2)):
+                idx = len(lens)
+                items.append(idx)
+                blocks.append(blk)
+                lens.append(float(rng.choice((10, 20, 30, 40, 50))))
+                if rng.random() < 0.22:
+                    special_items.add(idx)
+                    block_special[blk] = True
+
+        rail_spec = [(1, "M", c, u, clu22)
+                     for c, u, clu22 in zip(caps, used, existing_special)]
+        rails = Rails(rail_spec)
+        before = rails.snapshot()
+        free = [c - u for c, u in zip(caps, used)]
+        active = [u > EPS for u in used]
+        expected = brute_force_rail_budget(
+            [sum(lens[idx] for idx, b in zip(items, blocks) if b == blk)
+             for blk in range(n_blk)], block_special, free, active,
+            existing_special, n_rails)
+        plan, hit = try_plan_blocks(
+            rails, lens, 1, "M", items, blocks, Budget(), special_items)
+        if hit:
+            hit_limit += 1
+        elif (plan is not None) != expected:
+            mismatch += 1
+        if rails.snapshot() != before:
+            dirty += 1
+        if plan is None:
+            placed_no += 1
+        else:
+            placed_ok += 1
+            commit_plan(rails, lens, {}, items, blocks, plan, special_items)
+            if check_invariants("CLU22-rand", rails, lens,
+                                {idx: plan[blocks[j]]
+                                 for j, idx in enumerate(items)},
+                                [(items, 1)]):
+                bad_invariant += 1
+
+    tag = f"CLU22 рандом ({trials}, seed={seed})"
+    check(f"{tag}: целые блоки == rail-budget брутфорс", mismatch == 0,
+          f"расхождений {mismatch}")
+    check(f"{tag}: TryPlanBlocks не пачкает состояние", dirty == 0,
+          f"случаев {dirty}")
+    check(f"{tag}: инвариант rail-budget после CommitPlan", bad_invariant == 0,
+          f"случаев {bad_invariant}")
+    check(f"{tag}: лимит перебора не достигнут", hit_limit == 0,
+          f"случаев {hit_limit}")
+    check(f"{tag}: есть и укладки, и отказы",
+          placed_ok > 0 and placed_no > 0,
+          f"уложено {placed_ok}, отказов {placed_no}")
+
+
 def main():
     scenario_p410_bundles()
     scenario_dio_seven_of_eight()
     scenario_bundle_wider_than_rail()
     scenario_tight_cabinet()
+    scenario_clu22_one_rail_and_leftovers()
+    scenario_clu22_two_rails_per_cabinet()
     scenario_phase2_no_repeat()
     scenario_budget_not_wasted()
     scenario_shared_budget()
+    randomized_clu22()
     # Время прогона печатается: рандом сверяется с брутфорсом, а тот на
     # невозможных задачах экспоненциален. Дешёвый отказ в brute_force
     # снимает часть таких случаев, но не все (бывает, что сумма влезает,
