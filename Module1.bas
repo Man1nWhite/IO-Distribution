@@ -1652,7 +1652,7 @@ Private Sub ”становитьѕредел–еекCLU22()
 
         If cabRailLimit(c) < nCluRails Or _
            cabRailLimit(c) < activeRails Then
-            Err.Raise vbObjectError + 83, ,
+            Err.Raise vbObjectError + 83, , _
                 "CLU22 и их элементы в шкафу " & c & " используют " & _
                 activeRails & " реек (CLU22 занимают " & nCluRails & _
                 "), после резервировани€ доступно " & cabRailLimit(c) & _
