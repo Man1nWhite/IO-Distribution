@@ -104,6 +104,8 @@ Private Const PLAN_EPS As Double = 0.0001
 ' TryPlaceGroupInCab (целые блоки, м€гкое дробление, отдельные элементы).
 Private Const PLAN_NODE_LIMIT As Long = 300000
 Private Const PLAN_SEARCH_BLOCK_LIMIT As Long = 120
+' CLU22 занимает rail-budget 2: физическа€ рейка + место под боковой зазор.
+Private Const CLU22_RAIL_BUDGET As Long = 4
 
 ' ѕредел Long: большее значение CLng не переживЄт (ошибка 6, Overflow).
 Private Const MAX_LONG As Double = 2147483647#
@@ -150,6 +152,7 @@ Private mGrpType() As Long
 Private mFam() As Long
 Private mIsBar() As Boolean
 Private mIsMux() As Boolean     ' мультиплексор строки 47 (0 каналов)
+Private mIsCLU22() As Boolean   ' AIO.2.32 с CLU22 (строки 28/29)
 Private mCh() As Long
 Private mBarType() As Long
 Private mBundle() As Long
@@ -438,6 +441,7 @@ Public Sub —оздать онфигуратор()
     ReDim mFam(1 To allocN)
     ReDim mIsBar(1 To allocN)
     ReDim mIsMux(1 To allocN)
+    ReDim mIsCLU22(1 To allocN)
     ReDim mCh(1 To allocN)
     ReDim mBarType(1 To allocN)
     ReDim mBundle(1 To allocN)
@@ -530,6 +534,8 @@ Public Sub —оздать онфигуратор()
                 mFam(idx) = fam
                 mIsBar(idx) = isBar
                 mIsMux(idx) = isMux
+                mIsCLU22(idx) = (r = 28 Or r = 29) And _
+                                (InStr(1, nm, "CLU22", vbTextCompare) > 0)
                 mCh(idx) = ch
                 mBarType(idx) = barT
                 mCapAI(idx) = capAI
@@ -1159,7 +1165,8 @@ Private Function –азместить—в€зкуЌа—вободной–ейке( _
 
             If curFree < 0 Then curFree = 0
 
-            If curFree + PLAN_EPS >= totalLen Then
+            If curFree + PLAN_EPS >= totalLen And _
+               Ѕюджет–ейкиѕослеƒобавлени€(cabId, i, 0) Then
                 If curFree > bestFree Then
                     bestRail = i
                     bestFree = curFree
@@ -1771,8 +1778,11 @@ Private Function TryPlanBlocks( _
             plan(blk) = railIds(best)
         Next blk
 
-        TryPlanBlocks = True
-        Exit Function
+        If ѕлан¬писываетс€¬Ѕюджет–еек( _
+            cabId, items, blocks, n, plan) Then
+            TryPlanBlocks = True
+            Exit Function
+        End If
     End If
 
     For blk = 1 To nBlk
@@ -1828,6 +1838,11 @@ Private Function TryPlanBlocks( _
     Next j
 
     If greedyOK Then
+        greedyOK = ѕлан¬писываетс€¬Ѕюджет–еек( _
+            cabId, items, blocks, n, plan)
+    End If
+
+    If greedyOK Then
         TryPlanBlocks = True
         Exit Function
     End If
@@ -1849,7 +1864,8 @@ Private Function TryPlanBlocks( _
 
     If SearchBlocks( _
         1, nBlk, ord, blkLen, railIds, nRails, _
-        freeCap, plan, nodes, hitLimit) Then
+        freeCap, plan, nodes, hitLimit, _
+        cabId, items, blocks, n) Then
 
         TryPlanBlocks = True
     End If
@@ -1861,11 +1877,15 @@ Private Function SearchBlocks( _
     ByRef railIds() As Long, ByVal nRails As Long, _
     ByRef freeCap() As Double, ByRef plan() As Long, _
     ByRef nodes As Long, _
-    ByRef hitLimit As Boolean) As Boolean
+    ByRef hitLimit As Boolean, _
+    ByVal cabId As Long, ByRef items() As Long, _
+    ByRef blocks() As Long, ByVal n As Long) As Boolean
 
     Dim seenFree() As Double
+    Dim seenWeight() As Long
     Dim seenCount As Long
     Dim duplicate As Boolean
+    Dim candidateWeight As Long
 
     Dim blk As Long
     Dim i As Long
@@ -1882,19 +1902,23 @@ Private Function SearchBlocks( _
     End If
 
     If level > nBlk Then
-        SearchBlocks = True
+        SearchBlocks = ѕлан¬писываетс€¬Ѕюджет–еек( _
+            cabId, items, blocks, n, plan)
         Exit Function
     End If
 
     blk = ord(level)
     ReDim seenFree(1 To nRails)
+    ReDim seenWeight(1 To nRails)
 
     ' Ѕлоки одинаковой ширины идут в ord подр€д: перестановки равноценны,
     ' поэтому рейки перебираютс€ начина€ с рейки предыдущего такого блока.
     startRail = 1
 
     If level > 1 Then
-        If Abs(blkLen(blk) - blkLen(ord(level - 1))) <= PLAN_EPS Then
+        If Abs(blkLen(blk) - blkLen(ord(level - 1))) <= PLAN_EPS And _
+           Ѕлокиќдинаковыƒл€RailBudget( _
+               ord(level - 1), blk, items, blocks, n) Then
             For i = 1 To nRails
                 If railIds(i) = plan(ord(level - 1)) Then
                     startRail = i
@@ -1906,10 +1930,13 @@ Private Function SearchBlocks( _
 
     For i = startRail To nRails
         If freeCap(i) + PLAN_EPS >= blkLen(blk) Then
+            candidateWeight = ¬ес–ейки¬ѕлане( _
+                railIds(i), items, blocks, n, plan)
             duplicate = False
 
             For j = 1 To seenCount
-                If Abs(freeCap(i) - seenFree(j)) <= PLAN_EPS Then
+                If Abs(freeCap(i) - seenFree(j)) <= PLAN_EPS And _
+                   candidateWeight = seenWeight(j) Then
                     duplicate = True
                     Exit For
                 End If
@@ -1918,6 +1945,7 @@ Private Function SearchBlocks( _
             If Not duplicate Then
                 seenCount = seenCount + 1
                 seenFree(seenCount) = freeCap(i)
+                seenWeight(seenCount) = candidateWeight
 
                 freeCap(i) = freeCap(i) - blkLen(blk)
                 plan(blk) = railIds(i)
@@ -1925,7 +1953,7 @@ Private Function SearchBlocks( _
                 If SearchBlocks( _
                     level + 1, nBlk, ord, blkLen, _
                     railIds, nRails, freeCap, plan, _
-                    nodes, hitLimit) Then
+                    nodes, hitLimit, cabId, items, blocks, n) Then
 
                     SearchBlocks = True
                     Exit Function
@@ -2072,6 +2100,112 @@ Private Function TryPlacePartialSplit( _
     Next phase
 End Function
 
+' –авные по ширине блоки симметричны только если CLU22-маркер совпадает.
+Private Function Ѕлокиќдинаковыƒл€RailBudget( _
+    ByVal blkA As Long, ByVal blkB As Long, _
+    ByRef items() As Long, ByRef blocks() As Long, _
+    ByVal n As Long) As Boolean
+
+    Dim j As Long
+    Dim hasA As Boolean
+    Dim hasB As Boolean
+
+    For j = 1 To n
+        If blocks(j) = blkA And mIsCLU22(items(j)) Then hasA = True
+        If blocks(j) = blkB And mIsCLU22(items(j)) Then hasB = True
+    Next j
+
+    Ѕлокиќдинаковыƒл€RailBudget = (hasA = hasB)
+End Function
+
+' ѕровер€ет итоговый rail-budget: обычна€ зан€та€ рейка стоит 1,
+' зан€та€ CLU22 рейка Ч 2 (сама рейка + боковой зазор). Ћимит 4 на шкаф.
+Private Function ѕлан¬писываетс€¬Ѕюджет–еек( _
+    ByVal cabId As Long, ByRef items() As Long, _
+    ByRef blocks() As Long, ByVal n As Long, _
+    ByRef plan() As Long) As Boolean
+
+    Dim i As Long
+    Dim weight As Long
+
+    For i = 1 To railCount
+        If rCab(i) = cabId Then
+            weight = weight + ¬ес–ейки¬ѕлане(i, items, blocks, n, plan)
+        End If
+    Next i
+
+    ѕлан¬писываетс€¬Ѕюджет–еек = (weight <= CLU22_RAIL_BUDGET)
+End Function
+
+' —осто€ние рейки дл€ budget-check и отсечени€ симметрии поиска: 0 Ч пуста€,
+' 1 Ч обычна€ зан€та€, 2 Ч зан€та€ рейка с CLU22.
+Private Function ¬ес–ейки¬ѕлане( _
+    ByVal railIdx As Long, ByRef items() As Long, _
+    ByRef blocks() As Long, ByVal n As Long, _
+    ByRef plan() As Long) As Long
+
+    Dim j As Long
+    Dim active As Boolean
+    Dim special As Boolean
+
+    active = (rUsed(railIdx) > PLAN_EPS)
+
+    For j = 1 To gTotalMods
+        If mPlaced(j) And mRail(j) = railIdx And mIsCLU22(j) Then
+            special = True
+            Exit For
+        End If
+    Next j
+
+    For j = 1 To n
+        If plan(blocks(j)) = railIdx Then
+            active = True
+            If mIsCLU22(items(j)) Then special = True
+        End If
+    Next j
+
+    If active Then ¬ес–ейки¬ѕлане = 1
+    If special Then ¬ес–ейки¬ѕлане = ¬ес–ейки¬ѕлане + 1
+End Function
+
+' ѕроверка пр€мого размещени€ св€зки на уже зан€той/свободной рейке.
+' candidateIdx=0 Ч обычна€ св€зка; иначе провер€етс€ отдельный модуль.
+Private Function Ѕюджет–ейкиѕослеƒобавлени€( _
+    ByVal cabId As Long, ByVal railIdx As Long, _
+    ByVal candidateIdx As Long) As Boolean
+
+    Dim i As Long
+    Dim j As Long
+    Dim active As Boolean
+    Dim special As Boolean
+    Dim weight As Long
+
+    For i = 1 To railCount
+        If rCab(i) = cabId Then
+            active = (rUsed(i) > PLAN_EPS) Or (i = railIdx)
+            special = False
+
+            For j = 1 To gTotalMods
+                If mPlaced(j) And mRail(j) = i And mIsCLU22(j) Then
+                    special = True
+                    Exit For
+                End If
+            Next j
+
+            If i = railIdx Then
+                If candidateIdx > 0 Then
+                    special = special Or mIsCLU22(candidateIdx)
+                End If
+            End If
+
+            If active Then weight = weight + 1
+            If special Then weight = weight + 1
+        End If
+    Next i
+
+    Ѕюджет–ейкиѕослеƒобавлени€ = (weight <= CLU22_RAIL_BUDGET)
+End Function
+
 Private Sub CommitPlan( _
     ByRef items() As Long, ByRef blocks() As Long, _
     ByVal n As Long, ByRef plan() As Long, _
@@ -2113,6 +2247,9 @@ Private Sub ѕроверить–азмещение()
     Dim sumLen() As Double
     Dim cntRail() As Long
     Dim tol As Double
+    Dim railWeight As Long
+    Dim isActive As Boolean
+    Dim isSpecial As Boolean
 
     For i = 1 To gTotalMods
         If Not mPlaced(i) Then
@@ -2193,6 +2330,35 @@ Private Sub ѕроверить–азмещение()
         End If
     Next b
 
+    ' Rail-budget CLU22 действует отдельно в каждом шкафу. ќбычна€ зан€та€
+    ' рейка стоит 1, рейка с CLU22 Ч 2; базовый лимит Ч 4.
+    For cabId = 1 To cabCount
+        railWeight = 0
+
+        For i = 1 To railCount
+            If rCab(i) = cabId Then
+                isActive = (rUsed(i) > PLAN_EPS)
+                isSpecial = False
+
+                For b = 1 To gTotalMods
+                    If mPlaced(b) And mRail(b) = i And mIsCLU22(b) Then
+                        isSpecial = True
+                        Exit For
+                    End If
+                Next b
+
+                If isActive Then railWeight = railWeight + 1
+                If isSpecial Then railWeight = railWeight + 1
+            End If
+        Next i
+
+        If railWeight > CLU22_RAIL_BUDGET Then
+            Err.Raise vbObjectError + 83, , _
+                "Ўкаф " & cabId & " превышает лимит DIN-реек CLU22: " & _
+                railWeight & " из " & CLU22_RAIL_BUDGET & "."
+        End If
+    Next cabId
+
     ' »нвариант рейки: суммарна€ ширина размещЄнных элементов не может
     ' превышать полезную длину рейки. —умма считаетс€ независимо по
     ' элементам, а не по накопленному учЄту, поэтому проверка ловит и
@@ -2234,11 +2400,11 @@ Private Sub –азместитьќдиночный(ByVal idx As Long)
     If mPlaced(idx) Then Exit Sub
 
     kind = IIf(mSep(idx), "S", "M")
-    ri = Ќайти–ейку(kind, mLen(idx))
+    ri = Ќайти–ейку(kind, mLen(idx), idx)
 
     If ri = 0 Then
         ƒобавитьЎкаф kind
-        ri = Ќайти–ейку(kind, mLen(idx))
+        ri = Ќайти–ейку(kind, mLen(idx), idx)
     End If
 
     If ri = 0 Then
@@ -2421,13 +2587,16 @@ Private Function —уммаƒлин( _
 End Function
 
 Private Function Ќайти–ейку( _
-    ByVal kind As String, ByVal length As Double) As Long
+    ByVal kind As String, ByVal length As Double, _
+    ByVal idx As Long) As Long
 
     Dim i As Long
 
     For i = 1 To railCount
         If rKind(i) = kind Then
-            If rUsed(i) + length <= rCap(i) + PLAN_EPS Then
+            If rUsed(i) + length <= rCap(i) + PLAN_EPS And _
+               Ѕюджет–ейкиѕослеƒобавлени€( _
+                   rCab(i), i, idx) Then
                 Ќайти–ейку = i
                 Exit Function
             End If
