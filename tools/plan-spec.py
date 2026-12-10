@@ -6,8 +6,10 @@
 (включая отсечение симметрии одинаковых по ширине блоков и дедупликацию
 реек с равным свободным местом), `TryPlaceGroupInCab`,
 `TryPlacePartialSplit` (фазы 1 и 2; фаза 2 начинает со второго блока — её
-первый вариант повторял бы первый вариант фазы 1), `CommitPlan` и
-`РазместитьСвязкуНаСвободнойРейке` (этап 1.1, шкаф P410). Порядок обхода,
+первый вариант повторял бы первый вариант фазы 1), `CommitPlan`, ограничение
+числа используемых реек шкафа (CLU22 занимает место на рейке, остаток делят
+обычные модули) и `РазместитьСвязкуНаСвободнойРейке` (этап 1.1, шкаф P410).
+Порядок обхода,
 сортировка блоков по убыванию и выбор реек повторяют VBA; размещение
 фиксируется только после успешной укладки всей группы (как `CommitPlan`),
 неудачная попытка состояние реек не меняет.
@@ -60,13 +62,14 @@ class Budget:
 class Rails:
     """Состояние реек: (cab, kind, cap, used, список элементов)."""
 
-    def __init__(self, spec):
+    def __init__(self, spec, rail_limits=None):
         self.cab = [s[0] for s in spec]
         self.kind = [s[1] for s in spec]
         self.cap = [float(s[2]) for s in spec]
         self.used = [float(s[3]) if len(s) > 3 else 0.0 for s in spec]
         self.base = list(self.used)  # занято до нас: в used, но не в elems
         self.elems = [[] for _ in spec]
+        self.rail_limits = dict(rail_limits or {})
 
     def __len__(self):
         return len(self.cap)
@@ -75,8 +78,13 @@ class Rails:
         return (list(self.used), [list(e) for e in self.elems])
 
     def cab_rails(self, cab_id, kind):
-        return [i for i in range(len(self))
-                if self.cab[i] == cab_id and self.kind[i] == kind]
+        """Occupied rails first, then only enough empties to meet the cap."""
+        all_ids = [i for i in range(len(self))
+                   if self.cab[i] == cab_id and self.kind[i] == kind]
+        limit = self.rail_limits.get(cab_id, len(all_ids))
+        occupied = [i for i in all_ids if self.used[i] > EPS]
+        empty = [i for i in all_ids if self.used[i] <= EPS]
+        return occupied + empty[:max(0, limit - len(occupied))]
 
 
 # ---------------------------------------------------------------------------
@@ -525,6 +533,42 @@ def scenario_budget_not_wasted():
     check("Бюджет не растрачен: инварианты", not probs, "; ".join(probs))
 
 
+def scenario_rail_limit_with_clu22_leftover():
+    """Обычные модули делят остаток CLU22-рейки, но четвёртая рейка закрыта."""
+    rails = Rails([(1, "M", 100), (1, "M", 100),
+                   (1, "M", 100), (1, "M", 100)], {1: 3})
+    rails.used[0] = 70.0  # заранее размещённый CLU22
+    placed = [-1] * 5
+    assert rails.cab_rails(1, "M") == [0, 1, 2]
+
+    items = [0]
+    plan, hit = try_plan_blocks(rails, [30], 1, "M", items, [0], Budget())
+    assert plan == {0: 0} and not hit, (plan, hit)
+    commit_plan(rails, [30], placed, items, [0], plan)
+    assert rails.used[0] == 100.0 and placed[0] == 0
+
+    for idx in (1, 2):
+        lens = [100] * 5
+        plan, hit = try_plan_blocks(rails, lens, 1, "M", [idx], [0], Budget())
+        assert plan is not None and not hit, (idx, plan, hit)
+        commit_plan(rails, lens, placed, [idx], [0], plan)
+
+    assert rails.cab_rails(1, "M") == [0, 1, 2]
+    lens = [100] * 5
+    plan, hit = try_plan_blocks(rails, lens, 1, "M", [3], [0], Budget())
+    assert plan is None and not hit, (plan, hit)
+    assert rails.used[3] == 0.0 and placed[3] == -1
+
+    two = Rails([(2, "M", 100), (2, "M", 100),
+                 (2, "M", 100), (2, "M", 100)], {2: 2})
+    two.used[0] = two.used[1] = 50.0  # две разные CLU22-рейки
+    assert two.cab_rails(2, "M") == [0, 1]
+    plan, hit = try_plan_blocks(two, [100], 2, "M", [0], [0], Budget())
+    assert plan is None and not hit, (plan, hit)
+    assert two.used[2:] == [0.0, 0.0]
+    print("ok   CLU22: одна рейка → 3/4; две → 2/4; остаток доступен")
+
+
 def scenario_shared_budget():
     """Сквозной бюджет: суммарно узлов не больше лимита + по одному
     «лишнему» узлу на вызов SearchBlocks, а hit_limit взведён."""
@@ -642,6 +686,7 @@ def main():
     scenario_tight_cabinet()
     scenario_phase2_no_repeat()
     scenario_budget_not_wasted()
+    scenario_rail_limit_with_clu22_leftover()
     scenario_shared_budget()
     # Время прогона печатается: рандом сверяется с брутфорсом, а тот на
     # невозможных задачах экспоненциален. Дешёвый отказ в brute_force

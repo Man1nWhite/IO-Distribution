@@ -123,6 +123,8 @@ Private rPhys() As Double
 Private rCtrl() As Boolean
 Private rSwitch() As Boolean
 Private cabCtrl() As Long
+Private cabRailLimit() As Long
+Private gPlacingClu22 As Boolean
 
 Private railCount As Long
 Private cabCount As Long
@@ -670,6 +672,7 @@ Public Sub —оздать онфигуратор()
     ReDim rCtrl(1 To 64)
     ReDim rSwitch(1 To 64)
     ReDim cabCtrl(1 To 64)
+    ReDim cabRailLimit(1 To 64)
 
     railCount = 0
     cabCount = 0
@@ -687,6 +690,11 @@ Public Sub —оздать онфигуратор()
             End If
         Next idx
     End If
+
+    ' Ё“јѕ 1.0.1. —начала размещаем аналоговые модули CLU22 и их
+    ' назначенные элементы; затем ограничиваем число используемых реек.
+    –азместитьCLU22—начала
+    ”становитьѕредел–еекCLU22
 
     ' Ё“јѕ 1.1. –еле, подключаемые к P410: св€зка считаетс€ зан€той
     ' контроллером “ќЋ№ ќ если реле и барьеры разместились в данном шкафу.
@@ -1154,7 +1162,8 @@ Private Function –азместить—в€зкуЌа—вободной–ейке( _
     bestFree = -1
 
     For i = 1 To railCount
-        If rCab(i) = cabId And rKind(i) = bKind(bid) Then
+        If rCab(i) = cabId And rKind(i) = bKind(bid) And _
+           rUsed(i) > PLAN_EPS Then
             curFree = rCap(i) - rUsed(i)
 
             If curFree < 0 Then curFree = 0
@@ -1167,6 +1176,21 @@ Private Function –азместить—в€зкуЌа—вободной–ейке( _
             End If
         End If
     Next i
+
+    If bestRail = 0 Then
+        If  абинет—вободенƒл€Ќовой–ейки(cabId) Then
+            For i = 1 To railCount
+                If rCab(i) = cabId And rKind(i) = bKind(bid) And _
+                   rUsed(i) <= PLAN_EPS Then
+                    curFree = rCap(i)
+                    If curFree + PLAN_EPS >= totalLen Then
+                        bestRail = i
+                        Exit For
+                    End If
+                End If
+            Next i
+        End If
+    End If
 
     If bestRail = 0 Then Exit Function
 
@@ -1543,6 +1567,100 @@ Private Sub ќтметить—в€зки( _
     Next k
 End Sub
 
+Private Function ЁтоCLU22(ByVal idx As Long) As Boolean
+    Dim nm As String
+
+    nm = UCase$(Trim$(mName(idx)))
+    ЁтоCLU22 = (nm = "AIO.2.32/2.CLU22" Or _
+                nm = "AIO.2.32/0.CLU22")
+End Function
+
+Private Sub –азместитьCLU22—начала()
+    Dim items() As Long
+    Dim n As Long
+    Dim idx As Long
+    Dim k As Long
+    Dim c As Long
+    Dim i As Long
+    Dim j As Long
+    Dim nCluRails As Long
+
+    ReDim items(1 To 32)
+    gPlacingClu22 = True
+
+    For idx = 1 To gTotalMods
+        If ЁтоCLU22(idx) And Not mPlaced(idx) Then
+            ' –езервируем один возможный новый CLU22-rail-slot заранее:
+            ' третий отдельный CLU22-рейл не вытеснит уже размещЄнную группу.
+            For c = 1 To cabCount
+                nCluRails = 0
+                For i = 1 To railCount
+                    If rCab(i) = c Then
+                        For j = 1 To gTotalMods
+                            If mPlaced(j) And ЁтоCLU22(j) And _
+                               mRail(j) = i Then
+                                nCluRails = nCluRails + 1
+                                Exit For
+                            End If
+                        Next j
+                    End If
+                Next i
+                cabRailLimit(c) = gRailsTotal - nCluRails - 1
+            Next c
+
+            n = 0
+            ƒобавить¬—писок idx, items, n
+
+            For k = 1 To gTotalMods
+                If mAnalogOwner(k) = idx And Not mPlaced(k) Then
+                    ƒобавить¬—писок k, items, n
+                End If
+            Next k
+
+            –азместитьјналоговую√руппу items, n, idx
+        End If
+    Next idx
+
+    gPlacingClu22 = False
+End Sub
+
+Private Sub ”становитьѕредел–еекCLU22()
+    Dim c As Long
+    Dim i As Long
+    Dim j As Long
+    Dim nCluRails As Long
+    Dim activeRails As Long
+
+    For c = 1 To cabCount
+        nCluRails = 0
+        activeRails = 0
+
+        For i = 1 To railCount
+            If rCab(i) = c Then
+                If rUsed(i) > PLAN_EPS Then activeRails = activeRails + 1
+
+                For j = 1 To gTotalMods
+                    If ЁтоCLU22(j) And mRail(j) = i Then
+                        nCluRails = nCluRails + 1
+                        Exit For
+                    End If
+                Next j
+            End If
+        Next i
+
+        cabRailLimit(c) = gRailsTotal - nCluRails
+
+        If cabRailLimit(c) < nCluRails Or _
+           cabRailLimit(c) < activeRails Then
+            Err.Raise vbObjectError + 83, ,
+                "CLU22 и их элементы в шкафу " & c & " используют " & _
+                activeRails & " реек (CLU22 занимают " & nCluRails & _
+                "), после резервировани€ доступно " & cabRailLimit(c) & _
+                ". –аспределите CLU22 по большему числу шкафов."
+        End If
+    Next c
+End Sub
+
 Private Sub –азместитьјналоговую√руппу( _
     ByRef items() As Long, ByVal n As Long, _
     ByVal headIdx As Long)
@@ -1734,21 +1852,30 @@ Private Function TryPlanBlocks( _
         totalLen = totalLen + mLen(items(j))
     Next j
 
-    For i = 1 To railCount
-        If rCab(i) = cabId And rKind(i) = kind Then
-            nRails = nRails + 1
-            railIds(nRails) = i
+    ' —начала разрешены уже зан€тые рейки (в т.ч. остаток CLU22), затем
+    ' только столько пустых, сколько ещЄ допускает лимит шкафа.
+    For j = 1 To 2
+        For i = 1 To railCount
+            If rCab(i) = cabId And rKind(i) = kind Then
+                If (j = 1 And rUsed(i) > PLAN_EPS) Or _
+                   (j = 2 And rUsed(i) <= PLAN_EPS And _
+                    nRails < cabRailLimit(cabId)) Then
 
-            freeCap(nRails) = rCap(i) - rUsed(i)
-            If freeCap(nRails) < 0 Then freeCap(nRails) = 0
+                    nRails = nRails + 1
+                    railIds(nRails) = i
 
-            totalFree = totalFree + freeCap(nRails)
+                    freeCap(nRails) = rCap(i) - rUsed(i)
+                    If freeCap(nRails) < 0 Then freeCap(nRails) = 0
 
-            If freeCap(nRails) > maxFree Then
-                maxFree = freeCap(nRails)
+                    totalFree = totalFree + freeCap(nRails)
+
+                    If freeCap(nRails) > maxFree Then
+                        maxFree = freeCap(nRails)
+                    End If
+                End If
             End If
-        End If
-    Next i
+        Next i
+    Next j
 
     If nRails = 0 Then Exit Function
     If totalLen > totalFree + PLAN_EPS Then Exit Function
@@ -2193,6 +2320,19 @@ Private Sub ѕроверить–азмещение()
         End If
     Next b
 
+    For i = 1 To cabCount
+        owner = 0
+        For b = 1 To railCount
+            If rCab(b) = i And rUsed(b) > PLAN_EPS Then owner = owner + 1
+        Next b
+
+        If owner > cabRailLimit(i) Then
+            Err.Raise vbObjectError + 84, , _
+                "Ўкаф " & i & " использует " & owner & _
+                " реек при допустимых " & cabRailLimit(i) & "."
+        End If
+    Next i
+
     ' »нвариант рейки: суммарна€ ширина размещЄнных элементов не может
     ' превышать полезную длину рейки. —умма считаетс€ независимо по
     ' элементам, а не по накопленному учЄту, поэтому проверка ловит и
@@ -2420,19 +2560,61 @@ Private Function —уммаƒлин( _
     Next j
 End Function
 
+Private Function  абинет—вободенƒл€Ќовой–ейки( _
+    ByVal cabId As Long) As Boolean
+
+    Dim i As Long
+    Dim usedRails As Long
+
+    For i = 1 To railCount
+        If rCab(i) = cabId And rUsed(i) > PLAN_EPS Then
+            usedRails = usedRails + 1
+        End If
+    Next i
+
+     абинет—вободенƒл€Ќовой–ейки = _
+        (usedRails < cabRailLimit(cabId))
+End Function
+
 Private Function Ќайти–ейку( _
     ByVal kind As String, ByVal length As Double) As Long
 
     Dim i As Long
+    Dim c As Long
+    Dim usedRails As Long
+    Dim j As Long
 
     For i = 1 To railCount
-        If rKind(i) = kind Then
+        If rKind(i) = kind And rUsed(i) > PLAN_EPS Then
             If rUsed(i) + length <= rCap(i) + PLAN_EPS Then
                 Ќайти–ейку = i
                 Exit Function
             End If
         End If
     Next i
+
+    For c = 1 To cabCount
+        If ¬идЎкафа(c) = kind Then
+            usedRails = 0
+            For j = 1 To railCount
+                If rCab(j) = c And rUsed(j) > PLAN_EPS Then
+                    usedRails = usedRails + 1
+                End If
+            Next j
+
+            If usedRails < cabRailLimit(c) Then
+                For i = 1 To railCount
+                    If rCab(i) = c And rKind(i) = kind And _
+                       rUsed(i) <= PLAN_EPS Then
+                        If length <= rCap(i) + PLAN_EPS Then
+                            Ќайти–ейку = i
+                            Exit Function
+                        End If
+                    End If
+                Next i
+            End If
+        End If
+    Next c
 End Function
 
 Private Function ¬идЎкафа(ByVal cabId As Long) As String
@@ -2486,6 +2668,8 @@ Private Sub ƒобавитьЎкаф(ByVal kind As String)
 
     cabCount = cabCount + 1
     cabCtrl(cabCount) = 0
+    cabRailLimit(cabCount) = gRailsTotal
+    If gPlacingClu22 Then cabRailLimit(cabCount) = gRailsTotal - 1
     firstRail = railCount + 1
 
     ' ¬ј∆Ќќ: frontN + backN = D18.

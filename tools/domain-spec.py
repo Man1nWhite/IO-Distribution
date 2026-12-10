@@ -710,6 +710,25 @@ def check_model(text):
           bool(re.search(r"(?m)^\s*If oldAI > mCapAI\(mods\(k\)\) Then", text)),
           True)
 
+    check("CLU22 распознаёт обе версии /2 и /0",
+          'nm = "AIO.2.32/2.CLU22" Or _\r\n'
+          '                nm = "AIO.2.32/0.CLU22"' in text, True)
+    placement = text.find("РазместитьCLU22Сначала")
+    relay_stage = text.find("ЭТАП 1.1. Реле, подключаемые к P410")
+    check("CLU22 размещаются до обычных реле и модулей",
+          placement >= 0 and relay_stage > placement, True)
+    check("CLU22 уменьшает лимит реек на число занятых им реек",
+          "cabRailLimit(c) = gRailsTotal - nCluRails" in text, True)
+    check("приоритетный проход резервирует слот до размещения следующего CLU22",
+          "cabRailLimit(c) = gRailsTotal - nCluRails - 1" in text, True)
+    check("новый шкаф во время прохода CLU22 также резервирует один слот",
+          "If gPlacingClu22 Then cabRailLimit(cabCount) = gRailsTotal - 1"
+          in text, True)
+    check("планировщик ограничивает новые рейки лимитом шкафа",
+          "nRails < cabRailLimit(cabId)" in text, True)
+    check("инвариант проверяет максимум используемых реек шкафа",
+          "owner > cabRailLimit(i)" in text, True)
+
     check("реестр X10_DOUBLING: комментарий INTENTIONAL над ADDR_NAMUR_DI",
           "INTENTIONAL: X10 is doubled because each DIO module requires both "
           "the DI signal" in text, True)
