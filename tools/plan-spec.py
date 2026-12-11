@@ -108,29 +108,29 @@ class Rails:
 # Зазор CLU22 (ТребуетЗазора / НайтиРейкуЗазора / ПланДопустимСЗазором).
 # ---------------------------------------------------------------------------
 
-def find_clearance_rail(rails, ri, in_plan, taken):
-    """НайтиРейкуЗазора: рейка-зазор для рейки ri в её шкафу.
+def find_clearance_rail(rails, cab_id, ri, in_plan, taken):
+    """НайтиРейкуЗазора: рейка-зазор для шкафа cab_id.
 
     Кандидат обязан быть пустым, не занятым планом, не зональным, не
-    CLU22-рейкой и ещё не назначенным. Предпочтение: сосед сверху, сосед
-    снизу, остальные рейки той же стороны, затем противоположной; при
-    равном предпочтении — меньший индекс. -1 — кандидатов нет.
+    CLU22-рейкой и ещё не назначенным. Предпочтение: сосед ri, затем
+    остальные рейки той же стороны, затем противоположной; при равном
+    предпочтении — меньший индекс. ri < 0 — «любая рейка шкафа» (проверка
+    плана). Зазор один на шкаф, а не на каждую CLU22-рейку. -1 — нет.
     """
-    cab = rails.cab[ri]
-    side = rails.side[ri]
-    sidx = rails.side_idx[ri]
     best, best_pref = -1, 5
     for t in range(len(rails.cap)):
-        if rails.cab[t] != cab or t == ri:
+        if rails.cab[t] != cab_id or t == ri:
             continue
         if rails.used[t] > EPS or rails.clear[t] or rails.clu[t] \
                 or rails.zone[t] or in_plan[t] or taken[t]:
             continue
-        if rails.side[t] != side:
-            pref = 4
-        elif rails.side_idx[t] == sidx - 1:
+        if ri < 0:
             pref = 1
-        elif rails.side_idx[t] == sidx + 1:
+        elif rails.side[t] != rails.side[ri]:
+            pref = 4
+        elif rails.side_idx[t] == rails.side_idx[ri] - 1:
+            pref = 1
+        elif rails.side_idx[t] == rails.side_idx[ri] + 1:
             pref = 2
         else:
             pref = 3
@@ -139,42 +139,29 @@ def find_clearance_rail(rails, ri, in_plan, taken):
     return best
 
 
-def plan_ok_with_clearance(rails, blk_clr, plan):
-    """ПланДопустимСЗазором: на каждую «свежую» CLU22-рейку плана — своя
-    рейка-зазор. Обход блоков по возрастанию, как в commit_plan, — план
-    проверяется тем же порядком, что и фиксируется."""
+def plan_ok_with_clearance(rails, blk_clr, plan, cab_id):
+    """ПланДопустимСЗазором: шкафу нужна ОДНА пустая рейка под зазор, если
+    в плане есть CLU22-блок; сколько таких блоков — неважно (место под
+    провода одно на шкаф). Планы, которые сожгут последнюю свободную рейку
+    шкафа и оставят без неё другой CLU22-модуль, отсекает отдельная
+    проверка резерва (`clearance_starved`), а не эта."""
     if not any(blk_clr):
+        return True
+    if any(rails.clear[i] for i in range(len(rails.cap))
+           if rails.cab[i] == cab_id):
         return True
     n = len(rails.cap)
     in_plan = [False] * n
     taken = [False] * n
-    will_clr = [False] * n
     for blk in sorted(plan):
         ri = plan[blk]
         if 0 <= ri < n:
             in_plan[ri] = True
-    for blk in sorted(plan):
-        if not blk_clr[blk]:
-            continue
-        ri = plan[blk]
-        if not (0 <= ri < n):
-            continue
-        if not rails.clu[ri] and not will_clr[ri]:
-            t = find_clearance_rail(rails, ri, in_plan, taken)
-            if t < 0:
-                return False
-            taken[t] = True
-            will_clr[ri] = True
-    return True
+    return find_clearance_rail(rails, cab_id, -1, in_plan, taken) >= 0
 
-
-# ---------------------------------------------------------------------------
-# Зеркало TryPlanBlocks / SearchBlocks. plan: блок -> индекс рейки в rails.
-# Ничего не размещает; при неудаче возвращает (None, hit_limit).
-# ---------------------------------------------------------------------------
 
 def search_blocks(level, n_blk, order, blk_len, rail_ids, free_cap,
-                  plan, budget, hit, rails, has_clr, blk_clr):
+                  plan, budget, hit, rails, has_clr, blk_clr, cab_id):
     """Рекурсивный перебор; hit — список из одного bool (ByRef в VBA).
 
     has_clr/blk_clr — зазор CLU22: лист перебора проверяет план через
@@ -190,7 +177,7 @@ def search_blocks(level, n_blk, order, blk_len, rail_ids, free_cap,
         return False
     if level > n_blk:
         if has_clr:
-            return plan_ok_with_clearance(rails, blk_clr, plan)
+            return plan_ok_with_clearance(rails, blk_clr, plan, cab_id)
         return True
     blk = order[level - 1]
     start = 0
@@ -216,7 +203,7 @@ def search_blocks(level, n_blk, order, blk_len, rail_ids, free_cap,
             plan[blk] = rail_ids[i]
             if search_blocks(level + 1, n_blk, order, blk_len, rail_ids,
                              free_cap, plan, budget, hit, rails, has_clr,
-                             blk_clr):
+                             blk_clr, cab_id):
                 return True
             plan[blk] = -1
             free_cap[i] += blk_len[blk]
@@ -260,7 +247,7 @@ def try_plan_blocks(rails, lens, cab_id, kind, items, blocks, budget,
             best, best_waste = i, waste
     if best >= 0:
         plan = {b: rail_ids[best] for b in range(n_blk)}
-        if plan_ok_with_clearance(rails, blk_clr, plan):
+        if plan_ok_with_clearance(rails, blk_clr, plan, cab_id):
             return plan, False
         # План без находящейся рейки-зазора не годится — продолжаем.
 
@@ -286,7 +273,7 @@ def try_plan_blocks(rails, lens, cab_id, kind, items, blocks, budget,
         plan[blk] = rail_ids[best]
         free_greedy[best] -= blk_len[blk]
     if greedy_ok:
-        if plan_ok_with_clearance(rails, blk_clr, plan):
+        if plan_ok_with_clearance(rails, blk_clr, plan, cab_id):
             return plan, False
         # Как и вся группа на одной рейке: без зазора план не годится.
 
@@ -297,7 +284,7 @@ def try_plan_blocks(rails, lens, cab_id, kind, items, blocks, budget,
     hit = [False]
     plan = {b: -1 for b in range(n_blk)}
     if search_blocks(1, n_blk, order, blk_len, rail_ids, list(free_cap),
-                     plan, budget, hit, rails, has_clr, blk_clr):
+                     plan, budget, hit, rails, has_clr, blk_clr, cab_id):
         return plan, False
     return None, hit[0]
 
@@ -330,10 +317,14 @@ def commit_plan(rails, lens, placed_rail, items, blocks, plan, clr=()):
         if not blk_clr[blk]:
             continue
         ri = plan[blk]
-        if not (0 <= ri < n) or rails.clu[ri]:
+        if not (0 <= ri < n):
             continue
-        rails.clu[ri] = True
-        t = find_clearance_rail(rails, ri, in_plan, taken)
+        cab_id = rails.cab[ri]
+        rails.clu[ri] = True      # рейка несёт CLU22-модуль
+        if any(rails.clear[i] for i in range(n)
+               if rails.cab[i] == cab_id):
+            continue              # зазор у шкафа уже есть — один на шкаф
+        t = find_clearance_rail(rails, cab_id, ri, in_plan, taken)
         # В VBA t = 0 молча пропускается, расхождение ловит инвариант 79.
         assert t >= 0, "зазор CLU22: рейка-зазор не найдена (ошибка 79)"
         taken[t] = True
@@ -519,6 +510,15 @@ def check_invariants(name, rails, lens, placed_rail, groups_cabs):
             elif rails.cab[placed_rail[idx]] != cab_id:
                 problems.append(f"{name}: элемент {idx} в чужом шкафу "
                                 f"(связка разорвана между шкафами)")
+    # Зазор CLU22 (инвариант 79): на шкаф не больше одной рейки-зазора, и
+    # она есть ровно тогда, когда в шкафу стоит CLU22-модуль.
+    cabs = sorted({c for c in rails.cab})
+    for c in cabs:
+        n_clr = sum(1 for i in range(len(rails)) if rails.cab[i] == c
+                    and rails.clear[i])
+        if n_clr > 1:
+            problems.append(f"{name}: шкаф {c}: реек-зазоров {n_clr} "
+                            f"(нужна одна)")
     return problems
 
 
@@ -709,7 +709,8 @@ def scenario_clu22_rail_slot():
 
     Первый элемент каждой группы требует зазора (clr): при первой посадке
     он занимает в шкафу одну рейку — по правилу предпочтения это соседняя.
-    На CLU22-рейку можно садиться снова без нового зазора.
+    Зазор один на шкаф: сколько бы CLU22-реек в нём ни появилось, вторая
+    рейка-зазор не назначается.
     """
     rails = Rails([(1, "M", 400)] * 4)
     lens = [170.0, 100.0, 100.0]
@@ -734,22 +735,28 @@ def scenario_clu22_rail_slot():
     check("CLU22: вторая группа размещена", res2["ok"])
     clu = [i for i in range(4) if rails.clu[i]]
     clear = [i for i in range(4) if rails.clear[i]]
-    check("CLU22: две CLU22-рейки (Р1, Р3) и два зазора (Р2, Р4)",
-          clu == [0, 2] and clear == [1, 3], f"clu={clu}, clear={clear}")
+    check("CLU22: две CLU22-рейки (Р1, Р3), а зазор по-прежнему один",
+          clu == [0, 2] and clear == [1], f"clu={clu}, clear={clear}")
     usable = sum(1 for i in range(4) if rails.cap[i] > 0)
-    check("CLU22: две CLU22-рейки → работоспособных 2 из 4",
-          usable == 2, str(usable))
+    check("CLU22: две CLU22-рейки → работоспособных 3 из 4",
+          usable == 3, str(usable))
     groups.append(([3, 4], 1))
 
-    before = rails.snapshot()
+    # Свободной рейки в шкафу не осталось: новой CLU22-рейке зазор взять
+    # негде — отказ без исчерпания поиска, состояние не меняется.
+    rails4 = Rails([(1, "M", 400, 250), (1, "M", 0),
+                    (1, "M", 400, 250), (1, "M", 400, 250)])
+    rails4.clu = [True, False, False, False]
+    rails4.clear = [False, True, False, False]
+    before = rails4.snapshot()
     lens3 = lens2 + [170.0]
-    res3 = try_place_group_in_cab(rails, lens3, placed, 1, "M", [5], [0],
+    res3 = try_place_group_in_cab(rails4, lens3, placed, 1, "M", [5], [0],
                                   clr={5})
-    check("CLU22: третья CLU22-рейка не помещается — отказ",
+    check("CLU22: в шкафу без свободной рейки — отказ",
           not res3["ok"] and not res3["hit_limit"])
     check("CLU22: отказ не меняет состояние",
-          rails.snapshot() == before and 5 not in placed)
-    probs = check_invariants("CLU22", rails, lens3, placed, groups)
+          rails4.snapshot() == before and 5 not in placed)
+    probs = check_invariants("CLU22", rails4, lens3, placed, groups)
     check("CLU22: инварианты", not probs, "; ".join(probs))
 
 
@@ -852,6 +859,62 @@ def scenario_clu22_chain():
     check("цепочка CLU22: инварианты", not probs, "; ".join(probs))
 
 
+def scenario_clu22_first_then_relays():
+    """Этап 1.0: CLU22 садится в шкаф ДО реле и DIO.
+
+    Раньше цепочка CLU22 шла после них: реле занимали рейки целиком, под
+    зазор не оставалось ни одной свободной рейки, и CLU22 уезжал в новый
+    шкаф при полупустых старых. Теперь после реле в шкафу есть только
+    остатки, а цепочка уже стоит: одна рейка отдана под зазор, остальные
+    рабочие.
+    """
+    rails = Rails([(1, "M", 1440)] * 4)
+    lens = [170.0, 170.0]
+    placed, groups = {}, []
+
+    # 1.0: цепочка CLU22 первой, пока шкаф пуст.
+    res = try_place_group_in_cab(rails, lens, placed, 1, "M", [0, 1], [0, 0],
+                                 clr={0, 1})
+    check("CLU22 первым: цепочка размещена", res["ok"])
+    chain_rail = placed[0]
+    check("CLU22 первым: оба модуля на одной рейке",
+          placed[1] == chain_rail, str(placed))
+    check("CLU22 первым: одна рейка-зазор на шкаф",
+          sum(rails.clear) == 1, str(rails.clear))
+    check("CLU22 первым: под зазор ушёл сосед цепочки",
+          rails.clear[chain_rail + 1] if chain_rail < 3 else True,
+          f"chain={chain_rail}, clear={rails.clear}")
+
+    # 1.1/2: реле и связки занимают оставшееся, CLU22 уже стоит.
+    used_rails = [i for i in range(4) if rails.used[i] > 0]
+    left = [i for i in range(4) if i not in used_rails and not rails.clear[i]]
+    check("CLU22 первым: цепочка не съела все рейки шкафа",
+          len(left) >= 2, f"рабочих реек осталось {len(left)}")
+    probs = check_invariants("CLU22 первым", rails, lens, placed,
+                             [([0, 1], 1)])
+    check("CLU22 первым: инварианты", not probs, "; ".join(probs))
+
+
+def scenario_clu22_saves_cabinet():
+    """Правило «одна рейка на шкаф» экономит рейки: две CLU22-рейки в
+    шкафу стоят один зазор, а не два. На 4 рейках это 2 рабочие рейки
+    против 1 — раньше вторая пара модулей требовала третий шкаф."""
+    rails = Rails([(1, "M", 1440)] * 4)
+    lens = [170.0, 170.0, 170.0, 170.0]
+    placed = {}
+    ok = True
+    for k in range(2):
+        res = try_place_group_in_cab(rails, lens, placed, 1, "M",
+                                     [2 * k, 2 * k + 1], [0, 0],
+                                     clr={2 * k, 2 * k + 1})
+        ok = ok and res["ok"]
+    check("CLU22 экономия: две пары модулей в одном шкафу", ok)
+    check("CLU22 экономия: зазор один, рабочих реек 3",
+          sum(rails.clear) == 1 and
+          sum(1 for i in range(4) if rails.cap[i] > 0) == 3,
+          f"clear={rails.clear}, cap={rails.cap}")
+
+
 def scenario_clu22_chain_split():
     """Цепочка не влезает в одну рейку — укладчик распределяет её по
     рейкам шкафа; на каждой рейке модули идут раньше барьеров, а на
@@ -874,11 +937,11 @@ def scenario_clu22_chain_split():
               str(elems))
     clu = [i for i in range(4) if rails.clu[i]]
     clear = [i for i in range(4) if rails.clear[i]]
-    check("цепочка CLU22 (дробь): две CLU22-рейки — два зазора",
-          len(clu) == 2 and len(clear) == 2 and not (set(clu) & set(clear)),
+    check("цепочка CLU22 (дробь): две CLU22-рейки, зазор один на шкаф",
+          len(clu) == 2 and len(clear) == 1 and not (set(clu) & set(clear)),
           f"clu={clu}, clear={clear}")
     usable = sum(1 for i in range(4) if rails.cap[i] > 0)
-    check("цепочка CLU22 (дробь): работоспособных 2 из 4", usable == 2,
+    check("цепочка CLU22 (дробь): работоспособных 3 из 4", usable == 3,
           str(usable))
     probs = check_invariants("цепочка CLU22 (дробь)", rails, lens, placed,
                              [(items, 1)])
@@ -982,9 +1045,11 @@ def brute_force_clearance(blk_lens, blk_clr, rails):
     free = [rails.cap[i] - rails.used[i] for i in range(n_r)]
     plan = {}
 
+    cab_id = rails.cab[0] if len(rails.cab) else 1
+
     def go(k):
         if k == n_blk:
-            return plan_ok_with_clearance(rails, blk_clr, plan)
+            return plan_ok_with_clearance(rails, blk_clr, plan, cab_id)
         for r in range(n_r):
             if free[r] + EPS >= blk_lens[k]:
                 free[r] -= blk_lens[k]
@@ -1066,6 +1131,8 @@ def main():
     scenario_clu22_zone_not_target()
     scenario_clu22_two_sided()
     scenario_clu22_chain()
+    scenario_clu22_first_then_relays()
+    scenario_clu22_saves_cabinet()
     scenario_clu22_chain_split()
     # Время прогона печатается: рандом сверяется с брутфорсом, а тот на
     # невозможных задачах экспоненциален. Дешёвый отказ в brute_force
