@@ -86,8 +86,9 @@ Private Const SWITCH_RESERVE_BACK_RAILS As Boolean = False
 Private Const SWITCH_RAILS As Long = 1
 
 ' ћодуль с этим тегом в имени (ј– —400.AIO.2.32/*.CLU22) требует зазора:
-' рейка, где он размещЄн впервые, занимает в шкафу одну рейку под зазор
-' (пуста€, rCap = 0). —м. “ребует«азора, Ќайти–ейку«азора.
+' шкаф, где он размещЄн, отдаЄт под зазор одну рейку Ч пустую, rCap = 0
+' (место под провода). ќдна рейка на шкаф, сколько бы CLU22-модулей в нЄм
+' ни сто€ло. —м. “ребует«азора, Ќайти–ейку«азора, ≈сть«азорCLU22.
 Private Const CLEARANCE_TAG As String = "CLU22"
 Private Const MUX_OWNER_MANUFACTURER_PREFIX As String = "ј– —400."
 Private Const MUX_OWNER_PREFIX_AIO1 As String = "AIO.1."
@@ -700,6 +701,14 @@ Public Sub —оздать онфигуратор()
         Next idx
     End If
 
+    ' Ё“јѕ 1.0. CLU22 Ч самыми первыми, пока шкафы P410 пусты. ћодул€м с
+    ' зазором нужна в шкафу цела€ свободна€ рейка (место под провода), а
+    ' реле 1.1 и группы DIO этапа 2 занимают рейки целиком Ч после них
+    ' свободной рейки может не остатьс€, и CLU22 уехал бы в новый шкаф при
+    ' полупустых старых. ѕравило зазора при этом одно на шкаф, поэтому
+    ' все цепочки CLU22 укладываютс€ до первой Ђплатнойї рейки.
+    –азместить÷епочку«азора
+
     ' Ё“јѕ 1.1. –еле, подключаемые к P410: св€зка считаетс€ зан€той
     ' контроллером “ќЋ№ ќ если реле и барьеры разместились в данном шкафу.
     If Not gSeparateMode Then
@@ -794,8 +803,8 @@ Public Sub —оздать онфигуратор()
     ' каналам, затем единственный общий пул. ћультиплексор 47 Ч параллельна€
     ' съЄмка с 0 каналов: группируетс€ “ќЋ№ ќ с модул€ми AIO.1/AIO.3 (нет
     ' таких модулей Ч ошибка 85) и едет с ним в одном шкафу при любом D13
-    ' (в ROWS_SEPARATE строки 47 нет). —начала (2.2а) все модули с зазором
-    ' CLU22 размещаютс€ цепочкой Ч см. –азместить÷епочку«азора.
+    ' (в ROWS_SEPARATE строки 47 нет). ÷епочка CLU22 (2.2а) уложена ещЄ
+    ' этапом 1.0 Ч до реле и DIO.
     '
     ' ѕроходы 1, 2 и 4 сад€тс€ на каналы модулей; при D13=YES барьеры 49-55
     ' уезжают в отдельный шкаф ЂSї, и садить их не на что Ч проходы не
@@ -817,11 +826,9 @@ Public Sub —оздать онфигуратор()
     ' только с прив€занными мультиплексорами (барьеры 49-55 при D13=YES не
     ' имеют владельца Ч проходы 1, 2 и 4 не выполн€лись). ћодуль без
     ' элементов остаЄтс€ неразмещЄнным Ч его разместит Ё“јѕ 3 как одиночный.
-    ' Ё“јѕ 2.2а: все модули с зазором CLU22 одним вызовом Ч цепочкой
-    ' (см. –азместить÷епочку«азора); не вышло Ч цикл ниже расставит
-    ' владельцев по одному, как раньше.
-    –азместить÷епочку«азора
-
+    ' Ё“јѕ 2.2а (цепочка CLU22) выполнен раньше Ч этапом 1.0, до реле и
+    ' DIO: см. комментарий в —оздать онфигуратор. Ќе разместившиес€ тогда
+    ' CLU22-модули идут здесь со своими барьерами, как обычные владельцы.
     ReDim items(1 To 32)
 
     For idx = 1 To total
@@ -1562,13 +1569,15 @@ Private Sub ќтметить—в€зки( _
     Next k
 End Sub
 
-' Ё“јѕ 2.2а: все модули с зазором CLU22 Ч одним вызовом укладчика.
-' ћодули идут подр€д (вплотную), затем их барьеры по убыванию ширины;
-' весь блок стараетс€ лечь на одну рейку (меньше реек-зазоров), иначе
-' укладчик распределит его по рейкам шкафа. ћультиплексоры сюда не
-' вход€т: съЄмку (47) группируем только с AIO.1/AIO.3. ≈сли целиком
-' не разместилось Ч ничего не размещаем: этап 2.2б расставит владельцев
-' по одному (прежнее поведение), одиночные модули дождЄтс€ этап 3.
+' Ё“јѕ 1.0 (бывший 2.2а): все модули с зазором CLU22 Ч одним вызовом
+' укладчика, пока шкафы P410 пусты. ћодули идут подр€д (вплотную), затем
+' их барьеры по убыванию ширины; весь блок стараетс€ лечь на одну рейку,
+' иначе укладчик распределит его по рейкам шкафа. «азор Ч одна рейка на
+' шкаф, поэтому цепочка на одной рейке дешевле: остальные рейки шкафа
+' остаютс€ рабочими. ћультиплексоры сюда не вход€т: съЄмку (47)
+' группируем только с AIO.1/AIO.3. ≈сли целиком не разместилось Ч
+' ничего не размещаем: этап 2.2 расставит владельцев по одному (прежнее
+' поведение), одиночные модули дождЄтс€ этап 3.
 Private Sub –азместить÷епочку«азора()
     Dim items() As Long
     Dim blocks() As Long
@@ -1629,6 +1638,21 @@ Private Sub –азместить÷епочку«азора()
 
     ' “олько существующие шкафы: свежий шкаф создаст этап 2.2б, если
     ' цепочка не поместилась (иначе можно получить пустой шкаф в счЄте).
+    ' —начала Ч шкаф, где уже сто€т модули того же семейства, чтобы
+    ' однотипные модули не разъезжались по разным шкафам.
+    c = Ўкаф—÷епочкой«азора(items, n)
+
+    If c > 0 Then
+        If ¬идЎкафа(c) = "M" Then
+            If TryPlaceGroupInCab( _
+                c, "M", items, blocks, n, 1, _
+                railsUsed, wasSplit, hitLimit) Then
+
+                Exit Sub
+            End If
+        End If
+    End If
+
     ' ѕроход 1: целиком на одну рейку в любом шкафу, чтобы не дробитьс€
     ' в гр€зном первом шкафу при свободном следующем.
     For c = 1 To cabCount
@@ -1655,6 +1679,35 @@ Private Sub –азместить÷епочку«азора()
         End If
     Next c
 End Sub
+
+' Ўкаф, где уже сто€т модули семейства CLU22-цепочки: тогда цепочка едет
+' к ним, а не в первый попавшийс€ шкаф (пор€док Ђсначала этап 1.0, потом
+' реле и DIOї не должен разносить однотипные модули по разным шкафам).
+Private Function Ўкаф—÷епочкой«азора( _
+    ByRef items() As Long, ByVal n As Long) As Long
+
+    Dim i As Long
+    Dim j As Long
+    Dim fam As Long
+
+    For j = 1 To n
+        If “ребует«азора(items(j)) Then
+            fam = mFam(items(j))
+            Exit For
+        End If
+    Next j
+
+    If fam = 0 Then Exit Function
+
+    For i = 1 To gTotalMods
+        If mPlaced(i) And mRail(i) >= 1 And mRail(i) <= railCount Then
+            If mFam(i) = fam Then
+                Ўкаф—÷епочкой«азора = rCab(mRail(i))
+                Exit Function
+            End If
+        End If
+    Next i
+End Function
 
 Private Sub –азместитьјналоговую√руппу( _
     ByRef items() As Long, ByVal n As Long, _
@@ -1782,21 +1835,19 @@ Private Function TryPlaceGroupInCab( _
     End If
 End Function
 
-' «азор CLU22: план блоков допустим, если на каждую рейку, где блок с
-' CLEARANCE_TAG садитс€ впервые (не rClu), приходитс€ сво€ рейка-зазор.
-' ќбход блоков по возрастанию Ч как в CommitPlan: план провер€етс€ тем же
-' пор€дком, что и фиксируетс€, поэтому кандидаты совпадают.
+' «азор CLU22: шкафу нужна ќƒЌј рейка-зазор Ч сколько бы CLU22-модулей
+' в нЄм ни сто€ло (место под провода одно на шкаф, а не на рейку).
+' ÷ена Ђсвободной рейки нетї доходит до вызывающего кода как обычный
+' отказ плана: он и создаЄт новый шкаф на этапе 2.2.
+'  огда рейка под зазор в шкафу уже назначена (rClear), провер€ть нечего.
 Private Function ѕланƒопустим—«азором( _
     ByRef blkHasClr() As Boolean, ByRef plan() As Long, _
-    ByVal nBlk As Long) As Boolean
+    ByVal nBlk As Long, ByVal cabId As Long) As Boolean
 
     Dim inPlan() As Boolean
     Dim taken() As Boolean
-    Dim willClr() As Boolean
     Dim anyClr As Boolean
     Dim blk As Long
-    Dim ri As Long
-    Dim t As Long
 
     For blk = 1 To nBlk
         If blkHasClr(blk) Then
@@ -1810,9 +1861,13 @@ Private Function ѕланƒопустим—«азором( _
         Exit Function
     End If
 
+    If ≈сть«азорCLU22(cabId) Then
+        ѕланƒопустим—«азором = True
+        Exit Function
+    End If
+
     ReDim inPlan(1 To railCount)
     ReDim taken(1 To railCount)
-    ReDim willClr(1 To railCount)
 
     For blk = 1 To nBlk
         If plan(blk) >= 1 And plan(blk) <= railCount Then
@@ -1820,23 +1875,7 @@ Private Function ѕланƒопустим—«азором( _
         End If
     Next blk
 
-    For blk = 1 To nBlk
-        If blkHasClr(blk) Then
-            ri = plan(blk)
-
-            If ri >= 1 And ri <= railCount Then
-                If Not rClu(ri) And Not willClr(ri) Then
-                    t = Ќайти–ейку«азора(ri, inPlan, taken)
-                    If t = 0 Then Exit Function
-
-                    taken(t) = True
-                    willClr(ri) = True
-                End If
-            End If
-        End If
-    Next blk
-
-    ѕланƒопустим—«азором = True
+    ѕланƒопустим—«азором = (Ќайти–ейку«азора(cabId, 0, inPlan, taken) <> 0)
 End Function
 
 Private Function TryPlanBlocks( _
@@ -1952,7 +1991,7 @@ Private Function TryPlanBlocks( _
         Next blk
 
         ' ѕлан без наход€щейс€ рейки-зазора не годитс€ Ч продолжаем.
-        If ѕланƒопустим—«азором(blkHasClr, plan, nBlk) Then
+        If ѕланƒопустим—«азором(blkHasClr, plan, nBlk, cabId) Then
             TryPlanBlocks = True
             Exit Function
         End If
@@ -2012,7 +2051,7 @@ Private Function TryPlanBlocks( _
 
     If greedyOK Then
         '  ак и вс€ группа на одной рейке: без зазора план не годитс€.
-        If ѕланƒопустим—«азором(blkHasClr, plan, nBlk) Then
+        If ѕланƒопустим—«азором(blkHasClr, plan, nBlk, cabId) Then
             TryPlanBlocks = True
             Exit Function
         End If
@@ -2035,7 +2074,7 @@ Private Function TryPlanBlocks( _
 
     If SearchBlocks( _
         1, nBlk, ord, blkLen, railIds, nRails, _
-        freeCap, plan, nodes, hitLimit, hasClr, blkHasClr) Then
+        freeCap, plan, nodes, hitLimit, hasClr, blkHasClr, cabId) Then
 
         TryPlanBlocks = True
     End If
@@ -2048,7 +2087,8 @@ Private Function SearchBlocks( _
     ByRef freeCap() As Double, ByRef plan() As Long, _
     ByRef nodes As Long, _
     ByRef hitLimit As Boolean, _
-    ByVal hasClr As Boolean, ByRef blkHasClr() As Boolean) As Boolean
+    ByVal hasClr As Boolean, ByRef blkHasClr() As Boolean, _
+    ByVal cabId As Long) As Boolean
 
     Dim seenFree() As Double
     Dim seenCount As Long
@@ -2072,7 +2112,7 @@ Private Function SearchBlocks( _
         ' «азор CLU22 зависит от конкретных реек: план провер€етс€ на
         ' листе перебора; без CLU22 в группе Ч как раньше, сразу True.
         If hasClr Then
-            SearchBlocks = ѕланƒопустим—«азором(blkHasClr, plan, nBlk)
+            SearchBlocks = ѕланƒопустим—«азором(blkHasClr, plan, nBlk, cabId)
         Else
             SearchBlocks = True
         End If
@@ -2126,7 +2166,7 @@ Private Function SearchBlocks( _
                 If SearchBlocks( _
                     level + 1, nBlk, ord, blkLen, _
                     railIds, nRails, freeCap, plan, _
-                    nodes, hitLimit, hasClr, blkHasClr) Then
+                    nodes, hitLimit, hasClr, blkHasClr, cabId) Then
 
                     SearchBlocks = True
                     Exit Function
@@ -2307,8 +2347,11 @@ Private Sub CommitPlan( _
         End If
     Next j
 
-    ' «азоры CLU22: обход блоков по возрастанию Ч как в проверке плана
-    ' (ѕланƒопустим—«азором), поэтому рейки-зазоры совпадают с проверкой.
+    ' «азор CLU22: шкафу Ч одна рейка под зазор, сколько бы CLU22-модулей
+    ' в нЄм ни село (ѕланƒопустим—«азором провер€ет ровно то же самое).
+    ' Ќабор непустых шкафов здесь тот же, что был при проверке плана:
+    ' трассировка модулей других групп не мен€етс€, поэтому если рейка под
+    ' зазор нашлась при проверке, она найдЄтс€ и здесь (иначе Ч ошибка 79).
     nBlk = 0
 
     For j = 1 To n
@@ -2336,9 +2379,10 @@ Private Sub CommitPlan( _
             ri = plan(blk)
 
             If ri >= 1 And ri <= railCount Then
-                If Not rClu(ri) Then
-                    rClu(ri) = True
-                    t = Ќайти–ейку«азора(ri, inPlan, taken)
+                rClu(ri) = True
+
+                If Not ≈сть«азорCLU22(rCab(ri)) Then
+                    t = Ќайти–ейку«азора(rCab(ri), ri, inPlan, taken)
 
                     If t > 0 Then
                         taken(t) = True
@@ -2479,8 +2523,8 @@ Private Sub ѕроверить–азмещение()
         Next i
     End If
 
-    ' «азор CLU22: в каждом шкафу число CLU22-реек равно числу реек-зазоров
-    ' (зазор назначаетс€ атомарно с первой посадкой CLU22 Ч см. CommitPlan).
+    ' «азор CLU22: на шкаф не больше одной рейки-зазора, и она есть ровно
+    ' тогда, когда в шкафу стоит CLU22-модуль (см. CommitPlan).
     For c = 1 To cabCount
         nClu = 0
         nClr = 0
@@ -2492,10 +2536,10 @@ Private Sub ѕроверить–азмещение()
             End If
         Next i
 
-        If nClu <> nClr Then
+        If nClr > 1 Or ((nClu > 0) <> (nClr = 1)) Then
             Err.Raise vbObjectError + 79, , _
                 "«азор CLU22: в шкафу " & c & " CLU22-реек: " & nClu & _
-                ", реек-зазоров: " & nClr & "."
+                ", реек-зазоров: " & nClr & " (нужна одна на шкаф)."
         End If
     Next c
 End Sub
@@ -2526,12 +2570,13 @@ Private Sub –азместитьќдиночный(ByVal idx As Long)
     PlaceModule idx, ri
 
     ' «азор CLU22: рейка найдена с учЄтом зазора Ч назначаем его так же,
-    ' как в CommitPlan (несовпадение поймает инвариант 79).
-    If “ребует«азора(idx) And Not rClu(ri) Then
+    ' как в CommitPlan (несовпадение поймает инвариант 79). «азор один на
+    ' шкаф: если он уже есть, второй не нужен.
+    If “ребует«азора(idx) And Not ≈сть«азорCLU22(rCab(ri)) Then
         rClu(ri) = True
         ReDim inPlan(1 To railCount)
         ReDim taken(1 To railCount)
-        t = Ќайти–ейку«азора(ri, inPlan, taken)
+        t = Ќайти–ейку«азора(rCab(ri), ri, inPlan, taken)
 
         If t > 0 Then
             taken(t) = True
@@ -2718,39 +2763,42 @@ Private Function “ребует«азора(ByVal idx As Long) As Boolean
         InStr(1, mName(idx), CLEARANCE_TAG, vbTextCompare) > 0
 End Function
 
-' –ейка-зазор дл€ рейки ri в еЄ шкафу: пуста€, не зан€та€ планом (inPlan),
-' не зональна€ (rCtrl/rSwitch), не CLU22-рейка, ещЄ не назначенна€ (taken).
-' ѕредпочтение: сосед сверху, сосед снизу, остальные рейки той же стороны,
-' затем противоположной; при равном предпочтении Ч меньший индекс.
+' –ейка-зазор дл€ шкафа cabId: пуста€, не зан€та€ планом (inPlan), ещЄ не
+' назначенна€ (taken) и не ri (рейка, на которую сейчас садитс€
+' CLU22-модуль). «ональность (rCtrl/rSwitch) и признак CLU22-рейки (rClu)
+' помехой Ќ≈ €вл€ютс€: зазор Ч это Ђрейка остаЄтс€ пустойї, а зона P410 и
+' коммутаторов живЄт на каждой фронтальной рейке шкафа; запрет на неЄ
+' означал Ђв шкафу P410 зазора не бываетї и выгон€л каждый CLU22-модуль в
+' новый шкаф. rClu-рейка пустой уже не бывает по определению (на ней стоит
+' модуль), поэтому отдельна€ проверка ей не нужна.
+' ѕредпочтение: сосед ri сверху, сосед снизу, остальные рейки той же
+' стороны, затем противоположной; при равном предпочтении Ч меньший индекс.
+' ri = 0 Ч Ђпросто люба€ рейка шкафаї: при проверке плана важна лишь
+' возможность отдать рейку целиком, а не то, на какую рейку с€дут модули.
 Private Function Ќайти–ейку«азора( _
-    ByVal ri As Long, ByRef inPlan() As Boolean, _
-    ByRef taken() As Boolean) As Long
+    ByVal cabId As Long, ByVal ri As Long, _
+    ByRef inPlan() As Boolean, ByRef taken() As Boolean) As Long
 
-    Dim cab As Long
-    Dim side As String
-    Dim sidx As Long
     Dim pref As Long
     Dim bestPref As Long
     Dim best As Long
     Dim t As Long
 
-    cab = rCab(ri)
-    side = rSide(ri)
-    sidx = rSideIdx(ri)
     best = 0
     bestPref = 5
 
     For t = 1 To railCount
-        If rCab(t) = cab And t <> ri Then
+        If rCab(t) = cabId And t <> ri Then
             If rUsed(t) <= PLAN_EPS And Not rClear(t) And _
-               Not rClu(t) And Not rCtrl(t) And Not rSwitch(t) And _
                Not inPlan(t) And Not taken(t) Then
 
-                If rSide(t) <> side Then
-                    pref = 4
-                ElseIf rSideIdx(t) = sidx - 1 Then
+                If ri = 0 Then
                     pref = 1
-                ElseIf rSideIdx(t) = sidx + 1 Then
+                ElseIf rSide(t) <> rSide(ri) Then
+                    pref = 4
+                ElseIf rSideIdx(t) = rSideIdx(ri) - 1 Then
+                    pref = 1
+                ElseIf rSideIdx(t) = rSideIdx(ri) + 1 Then
                     pref = 2
                 Else
                     pref = 3
@@ -2767,9 +2815,23 @@ Private Function Ќайти–ейку«азора( _
     Ќайти–ейку«азора = best
 End Function
 
-' –ейка дл€ одиночного элемента: перва€ подход€ща€ по kind и длине. ћодулю
-' с зазором CLU22 нужна сво€ рейка-зазор, если на рейке ещЄ нет CLU22 Ч
-' иначе зазор уже оплачен и не ищетс€.
+' ≈сть ли у шкафа рейка-зазор (rClear). ѕока еЄ нет, шкаф может прин€ть
+' CLU22-модуль, только если кака€-то его рейка уйдЄт под зазор целиком.
+Private Function ≈сть«азорCLU22(ByVal cabId As Long) As Boolean
+
+    Dim i As Long
+
+    For i = 1 To railCount
+        If rCab(i) = cabId And rClear(i) Then
+            ≈сть«азорCLU22 = True
+            Exit Function
+        End If
+    Next i
+End Function
+
+' –ейка дл€ одиночного элемента: перва€ подход€ща€ по kind и длине.
+' CLU22-модулю нужна сво€ рейка-зазор в шкафу, если еЄ там ещЄ нет,
+' и на рейке не должно оставатьс€ второй стороны шкафа без зазора.
 Private Function Ќайти–ейку( _
     ByVal kind As String, ByVal length As Double, _
     ByVal idx As Long) As Long
@@ -2784,12 +2846,17 @@ Private Function Ќайти–ейку( _
     For i = 1 To railCount
         If rKind(i) = kind Then
             If rUsed(i) + length <= rCap(i) + PLAN_EPS Then
-                If Not “ребует«азора(idx) Or rClu(i) Then
+                If Not “ребует«азора(idx) Then
                     Ќайти–ейку = i
                     Exit Function
                 End If
 
-                If Ќайти–ейку«азора(i, inPlan, taken) <> 0 Then
+                If ≈сть«азорCLU22(rCab(i)) Then
+                    Ќайти–ейку = i
+                    Exit Function
+                End If
+
+                If Ќайти–ейку«азора(rCab(i), i, inPlan, taken) <> 0 Then
                     Ќайти–ейку = i
                     Exit Function
                 End If
@@ -2797,6 +2864,7 @@ Private Function Ќайти–ейку( _
         End If
     Next i
 End Function
+
 
 Private Function ¬идЎкафа(ByVal cabId As Long) As String
     Dim i As Long

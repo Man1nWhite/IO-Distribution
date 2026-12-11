@@ -952,12 +952,22 @@ def check_procedure_map():
 
 def check_clearance_tag():
     """Тег зазора CLU22: `CLEARANCE_TAG` в коде == «CLU22», README называет
-    тег и описывает правило «одна рейка на модуль + рейка под зазор»."""
+    тег и описывает правило «рейка-зазор одна на шкаф» (а не на модуль и
+    не на каждую CLU22-рейку) и порядок «CLU22 раньше реле и DIO»."""
     tag = bas_string_const("CLEARANCE_TAG")
     check("CLEARANCE_TAG (Module1.bas) = 'CLU22'", tag, "CLU22")
     text = readme()
     check("README называет CLEARANCE_TAG", "CLEARANCE_TAG" in text, True)
     check("README описывает правило зазора CLU22", "зазор" in text, True)
+    check("README: зазор — одна рейка на шкаф",
+          "одна рейка-зазор на\n" in text or
+          "одна рейка-зазор на шкаф" in text, True)
+    check("README: CLU22 размещается раньше реле и DIO",
+          "(1.0)" in text, True)
+    code = bas_text()
+    check("Module1.bas: цепочка CLU22 вызывается до реле (ЭТАП 1.0)",
+          code.index("РазместитьЦепочкуЗазора") <
+          code.index("ЗакрепитьРелеЗаКонтроллером c, TYP_DI"), True)
 
 
 VBA_STR = r'(?:\"(?:[^\"]|\"\")*\"|ChrW\$?\(\d+\))'
