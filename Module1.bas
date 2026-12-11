@@ -143,6 +143,7 @@ Private gTwoSided As Boolean
 Private gFreeFrac As Double
 Private gCtrlRemain As Long
 Private gCtrlPerBlock As Long
+Private gHasClu22 As Boolean
 Private gSeparateMode As Boolean
 Private gLastDio As Long
 Private gWarn As String
@@ -552,6 +553,17 @@ Public Sub СоздатьКонфигуратор()
             Next k
         End If
     Next t
+
+    ' Модули с зазором CLU22: первый шкаф «M» зарезервирует под зазор
+    ' одну рейку ещё до размещения реле — см. ДобавитьШкаф.
+    gHasClu22 = False
+
+    For idx = 1 To gTotalMods
+        If ТребуетЗазора(idx) Then
+            gHasClu22 = True
+            Exit For
+        End If
+    Next idx
 
     If maxLen > capFull + PLAN_EPS Then
         Err.Raise vbObjectError + 15, , _
@@ -2846,6 +2858,8 @@ Private Sub ДобавитьШкаф(ByVal kind As String)
     Dim placedC As Long
     Dim doneSw As Long
     Dim i As Long
+    Dim resRail As Long
+    Dim nRes As Long
 
     РасширитьМассивыРеек railCount + gRailsTotal + 4
 
@@ -2902,6 +2916,37 @@ Private Sub ДобавитьШкаф(ByVal kind As String)
             "Число созданных реек не совпадает с D18."
     End If
 
+    ' Резерв рейки-зазор CLU22: первый шкаф «M» книги с CLU22-модулями
+    ' отдаёт одну рейку под будущий зазор ещё до этапа 1.1 — рейка
+    ' остаётся пустой и без зоны (ни rCtrl, ни rSwitch), поэтому её
+    ' находит штатный НайтиРейкуЗазора. Односторонний шкаф резервирует
+    ' последнюю фронтальную рейку, только если под зону коммутаторов
+    ' остаётся хотя бы две рейки: одна уходит под зазор, другая остаётся
+    ' под «Коммутаторы и БП». При D18=3 с D12=YES таких реек одна —
+    ' резерва нет, цепочка CLU22 уедет в новый шкаф, как раньше.
+    ' Двухсторонний шкаф резервирует последнюю заднюю рейку: задние
+    ' рейки зону не несут (SWITCH_RESERVE_BACK_RAILS).
+    resRail = 0
+
+    If kind = "M" And gHasClu22 And cabCount = 1 Then
+        If gTwoSided Then
+            If Not SWITCH_RESERVE_BACK_RAILS Or backN >= 2 Then
+                resRail = railCount
+            End If
+        Else
+            nRes = 0
+
+            If gCtrlRemain > 0 Then
+                nRes = gCtrlPerBlock
+                If gCtrlRemain < nRes Then nRes = gCtrlRemain
+            End If
+
+            If frontN - nRes >= 2 Then
+                resRail = railCount
+            End If
+        End If
+    End If
+
     ' Верхняя зона резервируется немедленно при создании шкафа P410.
     If kind = "M" And gCtrlRemain > 0 Then
         nThis = gCtrlPerBlock
@@ -2911,27 +2956,30 @@ Private Sub ДобавитьШкаф(ByVal kind As String)
         doneSw = 0
 
         For i = firstRail To railCount
-            If rSide(i) = "F" Then
-                If placedC < nThis Then
-                    rCtrl(i) = True
-                    rCap(i) = rCap(i) - CTRL_ZONE_MM
-                    placedC = placedC + 1
-
-                Else
-                    If SWITCH_RESERVE_ALL_RAILS Or _
-                       doneSw < SWITCH_RAILS Then
-
-                        rSwitch(i) = True
+            ' Рейка под зазор CLU22 зону не получает.
+            If i <> resRail Then
+                If rSide(i) = "F" Then
+                    If placedC < nThis Then
+                        rCtrl(i) = True
                         rCap(i) = rCap(i) - CTRL_ZONE_MM
-                        doneSw = doneSw + 1
+                        placedC = placedC + 1
+
+                    Else
+                        If SWITCH_RESERVE_ALL_RAILS Or _
+                           doneSw < SWITCH_RAILS Then
+
+                            rSwitch(i) = True
+                            rCap(i) = rCap(i) - CTRL_ZONE_MM
+                            doneSw = doneSw + 1
+                        End If
                     End If
+
+                ElseIf rSide(i) = "B" And _
+                       SWITCH_RESERVE_BACK_RAILS Then
+
+                    rSwitch(i) = True
+                    rCap(i) = rCap(i) - CTRL_ZONE_MM
                 End If
-
-            ElseIf rSide(i) = "B" And _
-                   SWITCH_RESERVE_BACK_RAILS Then
-
-                rSwitch(i) = True
-                rCap(i) = rCap(i) - CTRL_ZONE_MM
             End If
 
             If rCap(i) < 0 Then rCap(i) = 0
@@ -2944,6 +2992,13 @@ Private Sub ДобавитьШкаф(ByVal kind As String)
 
         cabCtrl(cabCount) = nThis
         gCtrlRemain = gCtrlRemain - nThis
+    End If
+
+    ' Ёмкость рейки под зазор CLU22 обнуляется сразу: ни один этап не
+    ' посадит на неё модуль, а зазор назначится обычным поиском при
+    ' посадке цепочки CLU22.
+    If resRail > 0 Then
+        rCap(resRail) = 0
     End If
 End Sub
 
