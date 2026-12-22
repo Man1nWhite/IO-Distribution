@@ -18,6 +18,11 @@ Private Const ROWS_DIO As String = "33"
 Private Const ROWS_KDI As String = "34,35"
 Private Const ROWS_KDO As String = "36,37"
 
+' Строки реле 220 В: напряжение питания реле задаёт строка (34/36 —
+' 220 В, 35/37 — 24 В): формулы D34/D36 считают сигналы Y10/Z10 220 В,
+' а наименования напряжение не несут (KDO.8R).
+Private Const ROWS_RELAY_220 As String = "34,36"
+
 Private Const FAM_TC_MOD As String = "28,29"
 Private Const FAM_TC_BAR As String = "49,50"
 Private Const FAM_AI_MOD As String = "30,31,32"
@@ -1003,6 +1008,11 @@ Private Sub СформироватьСвязки()
     ФормироватьСвязкиТипа TYP_DO, "KDO"
 End Sub
 
+' Связки типа relType: каждому реле — своя связка, барьеры типа relType
+' (сначала многоканальные) достаются реле с наименьшим остатком каналов
+' после назначения (при равенстве — более раннему). Кандидаты — реле
+' того же напряжения питания (Питание220В) и той же стороны (mSep);
+' ни одно реле не подошло — ошибка 30.
 Private Sub ФормироватьСвязкиТипа( _
     ByVal relType As Long, ByVal relName As String)
 
@@ -1021,6 +1031,7 @@ Private Sub ФормироватьСвязкиТипа( _
     Dim best As Long
     Dim afterCh As Long
     Dim bestAfter As Long
+    Dim bar220 As Boolean
 
     ReDim relB(1 To gTotalMods + 1)
     ReDim bars(1 To gTotalMods + 1)
@@ -1075,11 +1086,16 @@ Private Sub ФормироватьСвязкиТипа( _
 
     For i = 1 To nBars
         barIdx = bars(i)
+        bar220 = Питание220В(barIdx)
         best = 0
         bestAfter = 2147483647
 
         For k = 1 To nRel
-            If mSep(barIdx) = mSep(bHead(relB(k))) Then
+            ' Барьер — только к реле того же напряжения питания
+            ' (24 В/220 В): иначе барьер 24 В уедет к реле 220 В в другой
+            ' шкаф, а проводится он к реле 24 В.
+            If mSep(barIdx) = mSep(bHead(relB(k))) And _
+               bar220 = Питание220В(bHead(relB(k))) Then
                 If leftCh(k) >= mCh(barIdx) Then
                     afterCh = leftCh(k) - mCh(barIdx)
 
@@ -1094,9 +1110,15 @@ Private Sub ФормироватьСвязкиТипа( _
         If best = 0 Then
             Err.Raise vbObjectError + 30, , _
                 "Барьер """ & mName(barIdx) & """ (" & _
-                mCh(barIdx) & " кан.) не удалось назначить " & _
-                "реле " & relName & " без превышения числа каналов." & _
-                vbCrLf & "Добавьте реле или проверьте Service!F."
+                mCh(barIdx) & " кан., " & _
+                IIf(bar220, "220 В", "24 В") & _
+                ") не удалось назначить реле " & relName & _
+                " того же напряжения без превышения числа каналов." & _
+                vbCrLf & "Барьер привязывается только к реле с тем же " & _
+                "напряжением питания (24 В/220 В)." & _
+                vbCrLf & "Добавьте реле " & _
+                IIf(bar220, "220 В", "24 В") & _
+                " или проверьте Service!F."
         End If
 
         mBundle(barIdx) = relB(best)
@@ -3043,6 +3065,19 @@ Private Function НормализоватьИмя(ByVal nm As String) As String
     Loop
 
     НормализоватьИмя = " " & Trim$(s) & " "
+End Function
+
+' Напряжение питания элемента связки: True — 220 В, False — 24 В.
+' Реле — по строке (34/36 — 220 В, 35/37 — 24 В), см. ROWS_RELAY_220.
+' Барьер DIO — по наименованию: подстрока «220» — 220 В, иначе («24»
+' или без напряжения) — 24 В. Барьер привязывается только к реле с тем
+' же напряжением — см. ФормироватьСвязкиТипа.
+Private Function Питание220В(ByVal idx As Long) As Boolean
+    If mIsBar(idx) Then
+        Питание220В = (InStr(1, UCase$(mName(idx)), "220") > 0)
+    Else
+        Питание220В = ВСписке(mRow(idx), ROWS_RELAY_220)
+    End If
 End Function
 
 Private Function ТипБарьераDIO( _
